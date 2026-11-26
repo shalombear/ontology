@@ -422,6 +422,10 @@ def main():
     tracemalloc.start()
 
     zim = Archive(zim_path)
+    path_cache = {
+
+    }
+
     seed = sys.argv[1] if len(sys.argv) > 1 else input('Seed article: ').strip()
     max_depth = int(sys.argv[2] if len(sys.argv) > 2 else input('Maximum depth: ').strip())
 
