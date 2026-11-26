@@ -10,7 +10,7 @@ Starting from a specified Wikipedia article, the crawler traverses internal link
 
 The architecture supports multiple independent seed articles, configurable traversal depths, and reuse of previously extracted article relationships.
 
-The current implementation provides functional crawling, persistent graph storage, performance instrumentation, automated benchmark execution, and CSV result collection. Initial baseline testing and comparative performance analysis are complete. Implemented optimizations include path-resolution caching, single-pass link extraction that skips excluded HTML subtrees, and selective HTML tree construction.
+Implemented optimizations include path-resolution caching, direct HTML parsing with `lxml`, and single-pass link extraction that skips excluded HTML subtrees.
 
 ## Features
 
@@ -42,7 +42,7 @@ Implements the crawling workflow:
 2. Accept a seed article, maximum traversal depth, and optional benchmark version and test identifier.
 3. Resolve the seed article and initialize its traversal state.
 4. Traverse articles breadth-first, reusing stored relationships when available.
-5. For unscanned articles, collect internal links in a single traversal that skips excluded HTML subtrees, then resolve their destinations.
+5. For unscanned articles, parse the HTML with `lxml` and locate the article container with XPath. Collect internal links in a single traversal that skips excluded HTML subtrees, then resolve their destinations.
 6. Persist article relationships and update discovery depth and expansion status for the current seed. 
 7. Collect performance metrics for extraction, traversal, database operations, memory usage, and execution time.
 8. Append benchmark measurements to the results CSV.
@@ -106,6 +106,7 @@ projects/
     │   ├── v1_benchmark_results.md 
     │   ├── v2_benchmark_results.md
     │   ├── v3_benchmark_results.md  
+    │   ├── v4_benchmark_results.md  
     │   └── benchmark_results.md
     ├── database.py
     ├── runscript.py
@@ -126,7 +127,7 @@ Benchmark findings and optimization decisions are documented in version-specific
 
 ## Current Status
 
-Core extraction, traversal, persistence, performance instrumentation, automated benchmark execution, CSV result collection, and comparative benchmark analysis have been implemented. Comparative benchmarking for S1 through S4 is complete through v3.
+Core extraction, traversal, persistence, performance instrumentation, automated benchmark execution, CSV result collection, and comparative benchmark analysis have been implemented. Comparative benchmarking for S1 through S4 is complete through v4.
 
 The project remains under active development and is not considered production-ready.
 
