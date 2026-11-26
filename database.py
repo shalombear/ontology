@@ -53,7 +53,7 @@ seed_nodes = sa.Table(
 
 
 def load_plug():
-    plug_path = projects / 'data' / 'plugs' / 'turkey_plug.json'
+    plug_path = projects / 'ontology' / 'plugs' / 'turkey_plug.json'
     plug = json.loads(plug_path.read_text(encoding='utf-8'))
     parent_path = plug['parent_path']
     child_paths = plug['links']
