@@ -423,7 +423,10 @@ def main():
 
     zim = Archive(zim_path)
     path_cache = {
-
+        'Turkey': 'Turkey',
+        'Republic_of_Turkey': 'Turkey',
+        'The_Republic_of_Turkey': 'Turkey',
+        'Turkey_(country)': 'Turkey',
     }
 
     seed = sys.argv[1] if len(sys.argv) > 1 else input('Seed article: ').strip()

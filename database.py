@@ -1,7 +1,9 @@
+import json
 from pathlib import Path
 
 import sqlalchemy as sa
 from sqlalchemy import event
+from sqlalchemy.dialects.sqlite import insert
 
 projects = Path(__file__).resolve().parent.parent
 db_path = projects / 'data' / 'db' / 'wikipull.db'
@@ -49,5 +51,37 @@ seed_nodes = sa.Table(
     sa.PrimaryKeyConstraint('seed_id', 'article_id')
 )
 
+
+def load_plug():
+    plug_path = projects / 'data' / 'plugs' / 'turkey_plug.json'
+    plug = json.loads(plug_path.read_text(encoding='utf-8'))
+    parent_path = plug['parent_path']
+    child_paths = plug['links']
+
+    with engine.begin() as conn:
+        conn.execute(
+            insert(articles).on_conflict_do_nothing(index_elements=['path']),
+            [{'path': path} for path in [parent_path, *child_paths]]
+        )
+        article_ids = dict(conn.execute(
+            sa.select(articles.c.path, articles.c.id)
+            .where(articles.c.path.in_([parent_path, *child_paths]))
+        ).tuples().all())
+
+        parent_id = article_ids[parent_path]
+        edge_rows = [
+            {'parent_id': parent_id, 'child_id': article_ids[path]}
+            for path in child_paths
+            if path != parent_path
+        ]
+
+        if edge_rows:
+            conn.execute(
+                insert(edges).on_conflict_do_nothing(index_elements=['parent_id', 'child_id']),
+                edge_rows,
+            )
+            conn.execute(sa.update(articles).where(articles.c.id == parent_id).values(scanned=True))
+
 if __name__ == '__main__':
     metadata.create_all(engine)
+    load_plug()
