@@ -55,7 +55,6 @@ excluded_tags = {'style'}
 
 def batches(items, size=1000):
     iterator = iter(items)
-
     while batch := list(islice(iterator, size)):
         yield batch
 
@@ -422,13 +421,13 @@ def main():
     tracemalloc.start()
 
     zim = Archive(zim_path)
-    path_cache = {
-        'Turkey': 'Turkey',
-        'Republic_of_Turkey': 'Turkey',
-        'The_Republic_of_Turkey': 'Turkey',
-        'Türkiye': 'Turkey',
-        'Turkey_(country)': 'Turkey'
-    }
+    path_cache = {}
+    app_plugs = projects / 'data' / 'app_plugs'
+
+    for plug_path in app_plugs.glob('*_plug.json'):
+        plug = json.loads(plug_path.read_text((encoding='utf-8')))
+        for alias in plug['aliases']:
+            path_cache[alias] = plug['destination_path']
 
     seed = sys.argv[1] if len(sys.argv) > 1 else input('Seed article: ').strip()
     max_depth = int(sys.argv[2] if len(sys.argv) > 2 else input('Maximum depth: ').strip())
@@ -512,13 +511,14 @@ def main():
     }
 
     row['frontier_sizes'] = json.dumps(row['frontier_sizes'])
+    print(row)
 
-    with results_path.open('r', newline='', encoding='utf-8') as file:
-        columns = next(csv.reader(file))
-
-    with results_path.open('a', newline='', encoding='utf-8') as file:
-        writer = csv.DictWriter(file, fieldnames=columns)
-        writer.writerow(row)
+    # with results_path.open('r', newline='', encoding='utf-8') as file:
+    #     columns = next(csv.reader(file))
+    #
+    # with results_path.open('a', newline='', encoding='utf-8') as file:
+    #     writer = csv.DictWriter(file, fieldnames=columns)
+    #     writer.writerow(row)
 
 
 if __name__ == '__main__':

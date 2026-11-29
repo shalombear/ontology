@@ -52,8 +52,7 @@ seed_nodes = sa.Table(
 )
 
 
-def load_plug():
-    plug_path = projects / 'ontology' / 'plugs' / 'turkey_plug.json'
+def load_plug(plug_path):
     plug = json.loads(plug_path.read_text(encoding='utf-8'))
     parent_path = plug['parent_path']
     child_paths = plug['links']
@@ -82,6 +81,12 @@ def load_plug():
             )
             conn.execute(sa.update(articles).where(articles.c.id == parent_id).values(scanned=True))
 
+
+def load_plugs():
+    db_plugs = projects / 'ontology' / 'db_plugs'
+    for plug_path in sorted(db_plugs.glob('*_plug.json')):
+        load_plug(plug_path)
+
 if __name__ == '__main__':
     metadata.create_all(engine)
-    load_plug()
+    load_plugs()
