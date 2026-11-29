@@ -422,10 +422,10 @@ def main():
 
     zim = Archive(zim_path)
     path_cache = {}
-    app_plugs = projects / 'data' / 'app_plugs'
+    app_plugs = projects / 'ontology' / 'app_plugs'
 
     for plug_path in app_plugs.glob('*_plug.json'):
-        plug = json.loads(plug_path.read_text((encoding='utf-8')))
+        plug = json.loads(plug_path.read_text(encoding='utf-8'))
         for alias in plug['aliases']:
             path_cache[alias] = plug['destination_path']
 
