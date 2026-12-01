@@ -244,7 +244,7 @@ def get_children(zim, path, path_cache):
 def get_stored_children(parent_ids):
     child_articles = articles.alias('child_articles')
     query = (
-        sa.select(articles.c.id, child_articles.c.path)
+        sa.select(articles.c.id, child_articles.c.path,child_articles.c.id)
         .select_from(
             articles
             .outerjoin(edges, edges.c.parent_id == articles.c.id)
@@ -253,13 +253,15 @@ def get_stored_children(parent_ids):
         .where(articles.c.id.in_(parent_ids), articles.c.scanned.is_(True))
     )
     stored_children = defaultdict(set)
+    child_ids = {}
 
     with engine.connect() as conn:
         start = perf_counter()
-        for parent_id, child_path in conn.execute(query):
+        for parent_id, child_path, child_id in conn.execute(query):
             children = stored_children[parent_id]
             if child_path is not None:
                 children.add(child_path)
+                child_ids[child_path] = child_id
 
         benchmark['sql_reads'] += 1
         benchmark['sql_read_time'] += perf_counter() - start
@@ -269,7 +271,7 @@ def get_stored_children(parent_ids):
 
 def store_children(parent_batch, seed_id, depth, article_ids, batch_new_children):
     start = perf_counter()
-    child_paths = {path for _, children in parent_batch for path in children}
+    child_paths = {path for _, children, _ in parent_batch for path in children}
     missing_paths = child_paths - article_ids.keys()
     with engine.begin() as conn:
         for batch in batches(missing_paths, 15000):
@@ -298,7 +300,8 @@ def store_children(parent_batch, seed_id, depth, article_ids, batch_new_children
 
         edge_rows = (
             {'parent_id': parent_id, 'child_id': batch_child_ids[path]}
-            for parent_id, children in parent_batch
+            for parent_id, children, cache_hit in parent_batch
+            if not cache_hit
             for path in children
         )
         while True:
@@ -333,15 +336,21 @@ def store_children(parent_batch, seed_id, depth, article_ids, batch_new_children
             benchmark['sql_writes'] += 1
             benchmark['sql_write_time'] += perf_counter() - start_write
 
-        parent_ids = [parent_id for parent_id, _ in parent_batch]
-        start_write = perf_counter()
-        conn.execute(
-            sa.update(articles)
-            .where(articles.c.id.in_(parent_ids))
-            .values(scanned=True)
-        )
-        benchmark['sql_writes'] += 1
-        benchmark['sql_write_time'] += perf_counter() - start_write
+        parent_ids = [parent_id for parent_id, _, _ in parent_batch]
+        unscanned_parent_ids = [
+            parent_id for parent_id, _, cache_hit in parent_batch
+            if not cache_hit
+        ]
+
+        if unscanned_parent_ids:
+            start_write = perf_counter()
+            conn.execute(
+                sa.update(articles)
+                .where(articles.c.id.in_(unscanned_parent_ids))
+                .values(scanned=True)
+            )
+            benchmark['sql_writes'] += 1
+            benchmark['sql_write_time'] += perf_counter() - start_write
 
         start_write = perf_counter()
         conn.execute(
@@ -395,6 +404,7 @@ def crawl(zim, seed_entry, seed_id, max_depth, path_cache):
                 benchmark['articles_visited'] += 1
                 parent_id = article_ids[path]
                 children = stored_children.get(parent_id)
+                cache_hit = children is not None
 
                 if children is None:
                     benchmark['cache_misses'] += 1
@@ -408,7 +418,7 @@ def crawl(zim, seed_entry, seed_id, max_depth, path_cache):
                     batch_new_children.clear()
                     batch_edge_count = 0
 
-                parent_batch.append((parent_id, children))
+                parent_batch.append((parent_id, children, cache_hit))
                 batch_edge_count += len(children)
                 benchmark['edges_processed'] += len(children)
                 new_children = children - visited
