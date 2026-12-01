@@ -221,7 +221,7 @@ def get_children(zim, path, path_cache):
 
             if 'external' not in classes:
                 normalized_path = normalize_link(href, path)
-                if normalized_path is not None:
+                if normalized_path is not None and not normalized_path.startswith('_assests_'):
                     paths.setdefault(normalized_path, href)
 
         stack.extend(element.iterchildren())
@@ -230,7 +230,9 @@ def get_children(zim, path, path_cache):
 
     for child_path in paths:
         try:
-            resolved_paths.add(resolve_path(zim, child_path, path_cache))
+            resolved_path = resolve_path(zim, child_path, path_cache)
+            if not resolved_path.startswith('_assets_'):
+                resolved_paths.add(resolved_path)
         except KeyError:
             print(f'{path!r} contains href={paths[child_path]!r}. Lookup path: {child_path!r}', flush=True)
             continue
@@ -259,7 +261,7 @@ def get_stored_children(parent_ids):
         start = perf_counter()
         for parent_id, child_path, child_id in conn.execute(query):
             children = stored_children[parent_id]
-            if child_path is not None:
+            if child_path is not None and not child_path.startswith('_assets_'):
                 children.add(child_path)
                 child_ids[child_path] = child_id
 
@@ -440,6 +442,9 @@ def main():
     tracemalloc.start()
 
     zim = Archive(zim_path)
+
+    # insert bugfix diagnostics here
+
     path_cache = {}
     app_plugs = projects / 'ontology' / 'app_plugs'
 
