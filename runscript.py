@@ -396,8 +396,6 @@ def crawl(zim, seed_entry, seed_id, max_depth, path_cache):
                     benchmark['sql_reads'] += 1
             benchmark['sql_read_time'] += perf_counter() - start
 
-
-
         for path_batch in batches(frontier, 256):
             parent_ids = [article_ids[path] for path in path_batch]
             stored_children = get_stored_children(parent_ids)
@@ -535,14 +533,13 @@ def main():
     }
 
     row['frontier_sizes'] = json.dumps(row['frontier_sizes'])
-    print(row)
 
-    # with results_path.open('r', newline='', encoding='utf-8') as file:
-    #     columns = next(csv.reader(file))
-    #
-    # with results_path.open('a', newline='', encoding='utf-8') as file:
-    #     writer = csv.DictWriter(file, fieldnames=columns)
-    #     writer.writerow(row)
+    with results_path.open('r', newline='', encoding='utf-8') as file:
+        columns = next(csv.reader(file))
+
+    with results_path.open('a', newline='', encoding='utf-8') as file:
+        writer = csv.DictWriter(file, fieldnames=columns)
+        writer.writerow(row)
 
 
 if __name__ == '__main__':
