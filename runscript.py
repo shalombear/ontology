@@ -7,6 +7,7 @@ from pathlib import Path
 from time import perf_counter
 from urllib.parse import unquote
 from itertools import islice
+from collections import defaultdict
 
 from lxml import etree, html as lhtml
 import sqlalchemy as sa
@@ -240,34 +241,30 @@ def get_children(zim, path, path_cache):
     return resolved_paths
 
 
-def get_stored_children(parent_id):
+def get_stored_children(parent_ids):
+    child_articles = articles.alias('child_articles')
+    query = (
+        sa.select(articles.c.id, child_articles.c.path)
+        .select_from(
+            articles
+            .outerjoin(edges, edges.c.parent_id == articles.c.id)
+            .outerjoin(child_articles, child_articles.c.id == edges.c.child_id)
+        )
+        .where(articles.c.id.in_(parent_ids), articles.c.scanned.is_(True))
+    )
+    stored_children = defaultdict(set)
+
     with engine.connect() as conn:
         start = perf_counter()
-        scanned = conn.execute(
-            sa.select(articles.c.scanned)
-            .where(articles.c.id == parent_id)
-        ).scalar_one()
+        for parent_id, child_path in conn.execute(query):
+            children = stored_children[parent_id]
+            if child_path is not None:
+                children.add(child_path)
 
-        if not scanned:
-            benchmark['cache_misses'] += 1
-            benchmark['sql_reads'] += 1
-            benchmark['sql_read_time'] += perf_counter() - start
-            return None
-        else:
-            benchmark['cache_hits'] += 1
-
-        rows = conn.execute(
-            sa.select(articles.c.path).select_from(
-                edges.join(
-                    articles, edges.c.child_id == articles.c.id
-                )
-            ).where(edges.c.parent_id == parent_id)
-        )
-        children = set(rows.scalars())
-        benchmark['sql_reads'] += 2
+        benchmark['sql_reads'] += 1
         benchmark['sql_read_time'] += perf_counter() - start
 
-        return children
+    return dict(stored_children)
 
 
 def store_children(parent_batch, seed_id, depth, article_ids, batch_new_children):
@@ -388,28 +385,39 @@ def crawl(zim, seed_entry, seed_id, max_depth, path_cache):
                     benchmark['sql_reads'] += 1
             benchmark['sql_read_time'] += perf_counter() - start
 
-        for path in frontier:
-            benchmark['articles_visited'] += 1
-            parent_id = article_ids[path]
-            children = get_stored_children(parent_id)
 
-            if children is None:
-                children = get_children(zim, path, path_cache)
 
-            if parent_batch and (len(parent_batch) >= 64 or batch_edge_count + len(children) > 7500):
-                store_children(parent_batch, seed_id, depth + 1, article_ids, batch_new_children)
-                parent_batch.clear()
-                batch_new_children.clear()
-                batch_edge_count = 0
+        for path_batch in batches(frontier, 256):
+            parent_ids = [article_ids[path] for path in path_batch]
+            stored_children = get_stored_children(parent_ids)
 
-            parent_batch.append((parent_id, children))
-            batch_edge_count += len(children)
-            benchmark['edges_processed'] += len(children)
-            new_children = children - visited
-            batch_new_children.update(new_children)
-            if depth + 1 < max_depth:
-                next_frontier.extend(new_children)
-            visited.update(new_children)
+            for path in path_batch:
+                benchmark['articles_visited'] += 1
+                parent_id = article_ids[path]
+                children = stored_children.get(parent_id)
+
+                if children is None:
+                    benchmark['cache_misses'] += 1
+                    children = get_children(zim, path, path_cache)
+                else:
+                    benchmark['cache_hits'] += 1
+
+                if parent_batch and (len(parent_batch) >= 64 or batch_edge_count + len(children) > 7500):
+                    store_children(parent_batch, seed_id, depth + 1, article_ids, batch_new_children)
+                    parent_batch.clear()
+                    batch_new_children.clear()
+                    batch_edge_count = 0
+
+                parent_batch.append((parent_id, children))
+                batch_edge_count += len(children)
+                benchmark['edges_processed'] += len(children)
+                new_children = children - visited
+                batch_new_children.update(new_children)
+
+                if depth + 1 < max_depth:
+                    next_frontier.extend(new_children)
+
+                visited.update(new_children)
 
         if parent_batch:
             store_children(parent_batch, seed_id, depth + 1, article_ids, batch_new_children)
