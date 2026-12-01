@@ -364,17 +364,17 @@ def store_children(parent_batch, seed_id, depth, article_ids, batch_new_children
 
 def crawl(zim, seed_entry, seed_id, max_depth, path_cache):
     depth = 1
-    frontier = {seed_entry}
+    frontier = [seed_entry]
     visited = {seed_entry}
     article_ids = {}
 
     while frontier and depth < max_depth:
         benchmark['frontier_sizes'][depth] = len(frontier)
-        next_frontier = set()
+        next_frontier = []
         parent_batch = []
         batch_new_children = set()
         batch_edge_count = 0
-        uncached = frontier - article_ids.keys()
+        uncached = {path for path in frontier if path not in article_ids}
 
         if uncached:
             start = perf_counter()
@@ -407,7 +407,8 @@ def crawl(zim, seed_entry, seed_id, max_depth, path_cache):
             benchmark['edges_processed'] += len(children)
             new_children = children - visited
             batch_new_children.update(new_children)
-            next_frontier.update(new_children)
+            if depth + 1 < max_depth:
+                next_frontier.extend(new_children)
             visited.update(new_children)
 
         if parent_batch:
