@@ -10,8 +10,7 @@ Starting from a specified Wikipedia article, the crawler traverses internal link
 
 The architecture supports multiple independent seed articles, configurable traversal depths, and reuse of previously extracted article relationships.
 
-Implemented optimizations include path-resolution caching, direct HTML parsing with `lxml`, single-pass link extraction that skips excluded HTML subtrees, and batched SQLite operations across expanded articles.
-
+Implemented optimizations include path-resolution caching, direct HTML parsing with `lxml`, single-pass link extraction that skips excluded HTML subtrees, batched database reads and writes, and elimination of redundant writes for previously scanned articles.
 ## Features
 
 - Offline Wikipedia article extraction from ZIM archives.
@@ -39,13 +38,14 @@ The project consists of two Python modules, a Windows batch script, and a PowerS
 Implements the crawling workflow:
 
 1. Open the Wikipedia ZIM archive.
-2. Accept a seed article, maximum traversal depth, and optional benchmark version and test identifier.
-3. Resolve the seed article and initialize its traversal state.
-4. Traverse articles breadth-first, reusing stored relationships when available.
-5. For unscanned articles, parse the HTML with `lxml` and locate the article container with XPath. Collect internal links in a single traversal that skips excluded HTML subtrees, then resolve their destinations.
-6. Persist article relationships in batches and update discovery depth and expansion status for the current seed. 
-7. Collect performance metrics for extraction, traversal, database operations, memory usage, and execution time.
-8. Append benchmark measurements to the results CSV.
+2. Load application plugs into the path-resolution cache to correct missing or incorrect ZIM path mappings.
+3. Accept a seed article, maximum traversal depth, and optional benchmark version and test identifier.
+4. Resolve the seed article and initialize its traversal state.
+5. Traverse articles breadth-first, retrieving stored relationships and article identifiers in batches.
+6. For unscanned articles, parse the HTML with `lxml` and locate the article container with XPath. Collect internal links in a single traversal that skips excluded HTML subtrees, then resolve their destinations.
+7. Persist newly extracted article relationships in batches and update discovery depth and expansion status for the current seed.
+8. Collect performance metrics for extraction, traversal, database operations, memory usage, and execution time.
+9. Append benchmark measurements to the results CSV.
 
 ### `database.py`
 
@@ -63,6 +63,8 @@ The database contains four tables:
 Article relationships are stored globally, while traversal depth and expansion status are maintained independently for each seed.
 
 This design permits overlapping crawls without unnecessarily repeating previously completed article extraction.
+
+The module also loads database plugs at initialization, inserting article paths and predefined relationships to compensate for missing or incorrect ZIM content.
 
 ### `runtest.bat`
 
@@ -108,10 +110,13 @@ projects/
     │   ├── v3_benchmark_results.md  
     │   ├── v4_benchmark_results.md
     │   ├── v5_benchmark_results.md
+    │   ├── v6_benchmark_results.md
     │   └── benchmark_results.md
     ├── database.py
     ├── runscript.py
     ├── runtest.bat
+    ├── app_plugs/
+    ├── db_plugs/
     └── README.md
 ```
 
@@ -128,7 +133,7 @@ Benchmark findings and optimization decisions are documented in version-specific
 
 ## Current Status
 
-Core extraction, traversal, persistence, performance instrumentation, automated benchmark execution, CSV result collection, and comparative benchmark analysis have been implemented. Comparative benchmarking for S1 through S4 is complete through v5.
+Core extraction, traversal, persistence, performance instrumentation, automated benchmark execution, CSV result collection, and comparative benchmark analysis have been implemented. Comparative benchmarking for S1 through S4 is complete through v6.
 
 The project remains under active development and is not considered production-ready.
 
@@ -137,7 +142,7 @@ The project remains under active development and is not considered production-re
 - Functional correctness has not been comprehensively validated.
 - Cross-version comparisons cover tests S1-S4; the remaining benchmark cases and repeated measurements are pending.
 - Error handling and recovery require further hardening.
-- Database operations and BFS traversal are candidates for further optimization.
+- ZIM access remains the dominant performance bottleneck.
 - Scalability at greater graph depths remains to be established.
 
 ## Development Roadmap
