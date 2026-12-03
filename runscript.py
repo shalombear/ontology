@@ -246,7 +246,7 @@ def get_children(zim, path, path_cache):
 def get_stored_children(parent_ids):
     child_articles = articles.alias('child_articles')
     query = (
-        sa.select(articles.c.id, child_articles.c.path,child_articles.c.id)
+        sa.select(articles.c.id, child_articles.c.path, child_articles.c.id)
         .select_from(
             articles
             .outerjoin(edges, edges.c.parent_id == articles.c.id)
@@ -377,6 +377,7 @@ def crawl(zim, seed_entry, seed_id, max_depth, path_cache):
     article_ids = {}
 
     while frontier and depth < max_depth:
+        frontier.sort()
         benchmark['frontier_sizes'][depth] = len(frontier)
         next_frontier = []
         parent_batch = []
@@ -533,13 +534,14 @@ def main():
     }
 
     row['frontier_sizes'] = json.dumps(row['frontier_sizes'])
+    print(row)
 
-    with results_path.open('r', newline='', encoding='utf-8') as file:
-        columns = next(csv.reader(file))
-
-    with results_path.open('a', newline='', encoding='utf-8') as file:
-        writer = csv.DictWriter(file, fieldnames=columns)
-        writer.writerow(row)
+    # with results_path.open('r', newline='', encoding='utf-8') as file:
+    #     columns = next(csv.reader(file))
+    #
+    # with results_path.open('a', newline='', encoding='utf-8') as file:
+    #     writer = csv.DictWriter(file, fieldnames=columns)
+    #     writer.writerow(row)
 
 
 if __name__ == '__main__':
