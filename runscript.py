@@ -246,7 +246,7 @@ def get_children(zim, path, path_cache):
 def get_stored_children(parent_ids):
     child_articles = articles.alias('child_articles')
     query = (
-        sa.select(articles.c.id, child_articles.c.path,child_articles.c.id)
+        sa.select(articles.c.id, child_articles.c.path, child_articles.c.id)
         .select_from(
             articles
             .outerjoin(edges, edges.c.parent_id == articles.c.id)
@@ -377,6 +377,7 @@ def crawl(zim, seed_entry, seed_id, max_depth, path_cache):
     article_ids = {}
 
     while frontier and depth < max_depth:
+        frontier.sort()
         benchmark['frontier_sizes'][depth] = len(frontier)
         next_frontier = []
         parent_batch = []
