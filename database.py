@@ -65,7 +65,7 @@ def load_plug(plug_path):
         article_ids = dict(conn.execute(
             sa.select(articles.c.path, articles.c.id)
             .where(articles.c.path.in_([parent_path, *child_paths]))
-        ).tuples().all())
+        ).all())
 
         parent_id = article_ids[parent_path]
         edge_rows = [

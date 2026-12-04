@@ -297,7 +297,7 @@ def store_children(parent_batch, seed_id, depth, article_ids, batch_new_children
             )
             benchmark['sql_reads'] += 1
 
-            batch_child_ids.update(rows.tuples().all())
+            batch_child_ids.update(rows.all())
             benchmark['sql_read_time'] += perf_counter() - start_read
 
         edge_rows = (
@@ -392,7 +392,7 @@ def crawl(zim, seed_entry, seed_id, max_depth, path_cache):
                         sa.select(articles.c.path, articles.c.id)
                         .where(articles.c.path.in_(batch))
                     )
-                    article_ids.update(rows.tuples().all())
+                    article_ids.update(rows.all())
                     benchmark['sql_reads'] += 1
             benchmark['sql_read_time'] += perf_counter() - start
 
@@ -533,13 +533,14 @@ def main():
     }
 
     row['frontier_sizes'] = json.dumps(row['frontier_sizes'])
+    print(row)
 
-    with results_path.open('r', newline='', encoding='utf-8') as file:
-        columns = next(csv.reader(file))
-
-    with results_path.open('a', newline='', encoding='utf-8') as file:
-        writer = csv.DictWriter(file, fieldnames=columns)
-        writer.writerow(row)
+    # with results_path.open('r', newline='', encoding='utf-8') as file:
+    #     columns = next(csv.reader(file))
+    #
+    # with results_path.open('a', newline='', encoding='utf-8') as file:
+    #     writer = csv.DictWriter(file, fieldnames=columns)
+    #     writer.writerow(row)
 
 
 if __name__ == '__main__':
