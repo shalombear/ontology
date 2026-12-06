@@ -29,29 +29,14 @@ meta_refresh_xpath = etree.XPath(
 edge_insert = insert(edges).on_conflict_do_nothing(index_elements=['parent_id', 'child_id'])
 article_insert = insert(articles).on_conflict_do_nothing(index_elements=['path'])
 
-benchmark = {
-    'zim_operations': 0,
-    'cache_hits': 0,
-    'cache_misses': 0,
-    'articles_visited': 0,
-    'edges_processed': 0,
-    'sql_reads': 0,
-    'sql_writes': 0,
-    'zim_time': 0.0,
-    'parse_time': 0.0,
-    'sql_read_time': 0.0,
-    'sql_write_time': 0.0,
-    'sql_transaction_time': 0.0,
-    'link_processing_time': 0.0,
-    'frontier_sizes': {}
-}
-
 drops = '.hatnote, .sidebar, .navbox, .mw-references-wrap, .mw-cite-backlink, .mw-editsection, .navbox-styles'
 drops += ', .reference, .cite-bracket, .Z3988, .refbegin, .toclimit-3, style, .mw-empty-elt, .reflist'
 drops += ', .references, .mw-references, .external-links, .authority-control, .sistersitebox, .metadata'
 drops += ', .ambox, .ombox, .vertical-navbox, .infobox'
 excluded_classes = {selector.strip()[1:] for selector in drops.split(',') if selector.strip().startswith('.')}
 excluded_tags = {'style'}
+
+
 
 
 def batches(items, size=1000):
@@ -79,449 +64,497 @@ def normalize_link(href, source_path):
     return unquote('/'.join(segments)) or None
 
 
-def resolve_path(zim, path, path_cache, *, source_path=None, seen=None):
-    if source_path is not None:
-        path = normalize_link(path, source_path)
-    if path is None:
-        return None
-    if path in path_cache:
-        return path_cache[path]
+class Benchmark:
+    def __init__(self):
+        self.metrics = {
+            'zim_operations': 0,
+            'cache_hits': 0,
+            'cache_misses': 0,
+            'articles_visited': 0,
+            'edges_processed': 0,
+            'sql_reads': 0,
+            'sql_writes': 0,
+            'zim_time': 0.0,
+            'parse_time': 0.0,
+            'sql_read_time': 0.0,
+            'sql_write_time': 0.0,
+            'sql_transaction_time': 0.0,
+            'link_processing_time': 0.0,
+            'frontier_sizes': {}
+        }
+        tracemalloc.start()
+        self.start = perf_counter()
 
-    start = perf_counter()
-    try:
-        entry = zim.get_entry_by_path(path)
-    finally:
-        benchmark['zim_operations'] += 1
-        benchmark['zim_time'] += perf_counter() - start
+    def increment(self, metric, amount=1):
+        self.metrics[metric] += amount
 
-    return _resolve_entry(zim, entry, path_cache, seen=seen)
+    def finalize(self, database_path):
+        _, peak = tracemalloc.get_traced_memory()
+        self.metrics['peak_python_mib'] = peak / 1024 ** 2
+        self.metrics['elapsed_seconds'] = perf_counter() - self.start
+        self.metrics['database_bytes'] = database_path.stat().st_size
+        tracemalloc.stop()
 
 
-def _resolve_entry(zim, entry, path_cache, *, seen=None):
-    if seen is None:
-        seen = set()
+class ZimReader:
+    def __init__(self, archive_path, benchmark, app_plugs):
+        self.zim = Archive(archive_path)
+        self.path_cache = {}
+        self.benchmark = benchmark
 
-    original_path = entry.path
+        for plug_path in app_plugs.glob('*_plug.json'):
+            plug = json.loads(plug_path.read_text(encoding='utf-8'))
+            for alias in plug['aliases']:
+                self.path_cache[alias] = plug['destination_path']
 
-    if original_path in path_cache:
-        return path_cache[original_path]
-    if original_path in seen:
-        raise KeyError(f'Redirect cycle at {original_path!r}')
-    seen.add(original_path)
+    def resolve_path(self, path, *, source_path=None, seen=None):
+        if source_path is not None:
+            path = normalize_link(path, source_path)
+        if path is None:
+            return None
+        if path in self.path_cache:
+            return self.path_cache[path]
 
-    if entry.is_redirect:
         start = perf_counter()
-        target_entry = entry.get_redirect_entry()
-        benchmark['zim_operations'] += 1
-        benchmark['zim_time'] += perf_counter() - start
+        try:
+            entry = self.zim.get_entry_by_path(path)
+        finally:
+            self.benchmark.increment('zim_operations')
+            self.benchmark.increment('zim_time', perf_counter() - start)
 
-        resolved_path = _resolve_entry(zim, target_entry, path_cache, seen=seen)
-        path_cache[original_path] = resolved_path
-        return resolved_path
+        return self._resolve_entry(entry, seen=seen)
 
-    start = perf_counter()
-    item = entry.get_item()
-    content = item.content
-    benchmark['zim_operations'] += 1
-    benchmark['zim_time'] += perf_counter() - start
-    has_mrm = re.search(rb'http-equiv\s*=', content[:512], re.IGNORECASE) is not None
-    if has_mrm:
-        start_parse = perf_counter()
-        document = lhtml.document_fromstring(bytes(content), parser=article_html_parser)
-        refresh = meta_refresh_xpath(document)
-        benchmark['parse_time'] += perf_counter() - start_parse
+    def _resolve_entry(self, entry, *, seen=None):
+        if seen is None:
+            seen = set()
 
-        if refresh:
-            refresh_content = refresh[0].get('content', '')
-            match = re.fullmatch(r"""[^;]*;\s*url\s*=\s*(?:(['"])(.*?)\1|(.*?))\s*""", refresh_content, re.IGNORECASE)
-            if match is None:
-                raise KeyError(f'Could not extract meta-refresh URL from {original_path!r}')
-            raw_target = match[2] if match[1] else match[3]
-            if match[1] is None and raw_target.startswith("'"):
-                raw_refresh = re.search(
-                    rb"""<meta\s+http-equiv="refresh"\s+content="[^"]*?;\s*url\s*=\s*'(.*?)'"\s*/?>""",
-                    bytes(content),
-                    re.IGNORECASE
-                )
-                if raw_refresh:
-                    raw_target = raw_refresh[1].decode('utf-8')
-            if match[1] is None and raw_target.startswith(("'./", '"./')) and '#' in raw_target:
-                raw_target = raw_target[1:]
-            target = normalize_link(raw_target, original_path)
-            if target is None:
-                print(f'Excluded meta refresh from {original_path!r}: {raw_target!r}', flush=True)
-                raise KeyError(raw_target)
+        original_path = entry.path
 
-            try:
-                resolved_path = resolve_path(zim, target, path_cache, seen=seen)
-            except KeyError:
-                print(
-                    f'Unresolved meta refresh from {original_path!r}: '
-                    f'raw URL {raw_target!r}, normalized target {target!r}',
-                    flush=True
-                )
-                raise
-            path_cache[original_path] = resolved_path
+        if original_path in self.path_cache:
+            return self.path_cache[original_path]
+        if original_path in seen:
+            raise KeyError(f'Redirect cycle at {original_path!r}')
+        seen.add(original_path)
 
+        if entry.is_redirect:
+            start = perf_counter()
+            target_entry = entry.get_redirect_entry()
+            self.benchmark.increment('zim_operations')
+            self.benchmark.increment('zim_time', perf_counter() - start)
+
+            resolved_path = self._resolve_entry(target_entry, seen=seen)
+            self.path_cache[original_path] = resolved_path
             return resolved_path
 
-    path_cache[original_path] = original_path
-    return original_path
-
-
-def get_children(zim, path, path_cache):
-    path = resolve_path(zim, path, path_cache)
-
-    start = perf_counter()
-    entry = zim.get_entry_by_path(path)
-    benchmark['zim_operations'] += 1
-    benchmark['zim_time'] += perf_counter() - start
-
-    start = perf_counter()
-    html = bytes(entry.get_item().content)
-    benchmark['zim_operations'] += 1
-    benchmark['zim_time'] += perf_counter() - start
-    start = perf_counter()
-    document = lhtml.document_fromstring(html, parser=article_html_parser)
-    matches = article_container_xpath(document)
-    article = matches[0] if matches else None
-    benchmark['parse_time'] += perf_counter() - start
-
-    if article is None:
         start = perf_counter()
+        item = entry.get_item()
+        content = item.content
+        self.benchmark.increment('zim_operations')
+        self.benchmark.increment('zim_time', perf_counter() - start)
+        has_mrm = re.search(rb'http-equiv\s*=', content[:512], re.IGNORECASE) is not None
+        if has_mrm:
+            start_parse = perf_counter()
+            document = lhtml.document_fromstring(bytes(content), parser=article_html_parser)
+            refresh = meta_refresh_xpath(document)
+            self.benchmark.increment('parse_time', perf_counter() - start_parse)
 
-        if any(link.get('href', '').endswith('download_error_placeholder.css') for link in document.iter('link')):
-            print(f'ZIM article unavailable: {path}', flush=True)
-            return set()
-        benchmark['parse_time'] += perf_counter() - start
+            if refresh:
+                refresh_content = refresh[0].get('content', '')
+                match = re.fullmatch(r"""[^;]*;\s*url\s*=\s*(?:(['"])(.*?)\1|(.*?))\s*""", refresh_content,
+                                     re.IGNORECASE)
+                if match is None:
+                    raise KeyError(f'Could not extract meta-refresh URL from {original_path!r}')
+                raw_target = match[2] if match[1] else match[3]
+                if match[1] is None and raw_target.startswith("'"):
+                    raw_refresh = re.search(
+                        rb"""<meta\s+http-equiv="refresh"\s+content="[^"]*?;\s*url\s*=\s*'(.*?)'"\s*/?>""",
+                        bytes(content),
+                        re.IGNORECASE
+                    )
+                    if raw_refresh:
+                        raw_target = raw_refresh[1].decode('utf-8')
+                if match[1] is None and raw_target.startswith(("'./", '"./')) and '#' in raw_target:
+                    raw_target = raw_target[1:]
+                target = normalize_link(raw_target, original_path)
+                if target is None:
+                    print(f'Excluded meta refresh from {original_path!r}: {raw_target!r}', flush=True)
+                    raise KeyError(raw_target)
 
-        print(f'\nExtraction Failed: {path}')
-        print(f'MIME type: {entry.get_item().mimetype}')
-        print(f'HTML length: {len(html)}')
-        print('Page title:', document.findtext('head/title'))
-        print('Head:', *(lhtml.tostring(node, encoding='unicode') for node in document.findall('head')))
-        print('Body:', *(lhtml.tostring(node, encoding='unicode') for node in document.findall('body')))
-        raise RuntimeError(f'Article container missing: {path}')
+                try:
+                    resolved_path = self.resolve_path(target, seen=seen)
+                except KeyError:
+                    print(
+                        f'Unresolved meta refresh from {original_path!r}: '
+                        f'raw URL {raw_target!r}, normalized target {target!r}',
+                        flush=True
+                    )
+                    raise
+                self.path_cache[original_path] = resolved_path
 
-    start = perf_counter()
-    paths = {}
-    stack = list(article.iterchildren())
+                return resolved_path
 
-    while stack:
-        element = stack.pop()
-        if not isinstance(element.tag, str):
-            continue
+        self.path_cache[original_path] = original_path
+        return original_path
 
-        classes = element.get('class', '').split()
-        if element.tag in excluded_tags or not excluded_classes.isdisjoint(classes):
-            continue
+    def get_children(self, path):
+        path = self.resolve_path(path)
 
-        if element.tag == 'a' and 'href' in element.attrib:
-            href = element.attrib['href']
-
-            if 'external' not in classes:
-                normalized_path = normalize_link(href, path)
-                if normalized_path is not None and not normalized_path.startswith('_assests_'):
-                    paths.setdefault(normalized_path, href)
-
-        stack.extend(element.iterchildren())
-
-    resolved_paths = set()
-
-    for child_path in paths:
-        try:
-            resolved_path = resolve_path(zim, child_path, path_cache)
-            if not resolved_path.startswith('_assets_'):
-                resolved_paths.add(resolved_path)
-        except KeyError:
-            print(f'{path!r} contains href={paths[child_path]!r}. Lookup path: {child_path!r}', flush=True)
-            continue
-
-    resolved_paths.discard(path)
-
-    benchmark['link_processing_time'] += perf_counter() - start
-    return resolved_paths
-
-
-def get_stored_children(parent_ids):
-    child_articles = articles.alias('child_articles')
-    query = (
-        sa.select(articles.c.id, child_articles.c.path, child_articles.c.id)
-        .select_from(
-            articles
-            .outerjoin(edges, edges.c.parent_id == articles.c.id)
-            .outerjoin(child_articles, child_articles.c.id == edges.c.child_id)
-        )
-        .where(articles.c.id.in_(parent_ids), articles.c.scanned.is_(True))
-    )
-    stored_children = defaultdict(set)
-    child_ids = {}
-
-    with engine.connect() as conn:
         start = perf_counter()
-        for parent_id, child_path, child_id in conn.execute(query):
-            children = stored_children[parent_id]
-            if child_path is not None and not child_path.startswith('_assets_'):
-                children.add(child_path)
-                child_ids[child_path] = child_id
+        entry = self.zim.get_entry_by_path(path)
+        self.benchmark.increment('zim_operations')
+        self.benchmark.increment('zim_time', perf_counter() - start)
 
-        benchmark['sql_reads'] += 1
-        benchmark['sql_read_time'] += perf_counter() - start
+        start = perf_counter()
+        html = bytes(entry.get_item().content)
+        self.benchmark.increment('zim_operations')
+        self.benchmark.increment('zim_time', perf_counter() - start)
+        start = perf_counter()
+        document = lhtml.document_fromstring(html, parser=article_html_parser)
+        matches = article_container_xpath(document)
+        article = matches[0] if matches else None
+        self.benchmark.increment('parse_time', perf_counter() - start)
 
-    return dict(stored_children)
+        if article is None:
+            start = perf_counter()
+
+            if any(link.get('href', '').endswith('download_error_placeholder.css') for link in document.iter('link')):
+                print(f'ZIM article unavailable: {path}', flush=True)
+                return set()
+            self.benchmark.increment('parse_time', perf_counter() - start)
+
+            print(f'\nExtraction Failed: {path}')
+            print(f'MIME type: {entry.get_item().mimetype}')
+            print(f'HTML length: {len(html)}')
+            print('Page title:', document.findtext('head/title'))
+            print('Head:', *(lhtml.tostring(node, encoding='unicode') for node in document.findall('head')))
+            print('Body:', *(lhtml.tostring(node, encoding='unicode') for node in document.findall('body')))
+            raise RuntimeError(f'Article container missing: {path}')
+
+        start = perf_counter()
+        paths = {}
+        stack = list(article.iterchildren())
+
+        while stack:
+            element = stack.pop()
+            if not isinstance(element.tag, str):
+                continue
+
+            classes = element.get('class', '').split()
+            if element.tag in excluded_tags or not excluded_classes.isdisjoint(classes):
+                continue
+
+            if element.tag == 'a' and 'href' in element.attrib:
+                href = element.attrib['href']
+
+                if 'external' not in classes:
+                    normalized_path = normalize_link(href, path)
+                    if normalized_path is not None and not normalized_path.startswith('_assets_'):
+                        paths.setdefault(normalized_path, href)
+
+            stack.extend(element.iterchildren())
+
+        resolved_paths = set()
+
+        for child_path in paths:
+            try:
+                resolved_path = self.resolve_path(child_path)
+                if not resolved_path.startswith('_assets_'):
+                    resolved_paths.add(resolved_path)
+            except KeyError:
+                print(f'{path!r} contains href={paths[child_path]!r}. Lookup path: {child_path!r}', flush=True)
+                continue
+
+        resolved_paths.discard(path)
+
+        self.benchmark.increment('link_processing_time', perf_counter() - start)
+        return resolved_paths
 
 
-def store_children(parent_batch, seed_id, depth, article_ids, batch_new_children):
-    start = perf_counter()
-    child_paths = {path for _, children, _ in parent_batch for path in children}
-    missing_paths = child_paths - article_ids.keys()
-    with engine.begin() as conn:
-        for batch in batches(missing_paths, 15000):
+class GraphStore:
+    def __init__(self, db_engine, benchmark):
+        self.engine = db_engine
+        self.benchmark = benchmark
+
+    def initialize_seed(self, seed_entry, max_depth):
+        start_sql = perf_counter()
+        with self.engine.begin() as conn:
             start_write = perf_counter()
             conn.execute(
-                article_insert,
-                [
-                    {'path': path, 'scanned': False}
-                    for path in batch
-                ],
+                insert(articles).values(
+                    path=seed_entry, scanned=False
+                ).on_conflict_do_nothing(index_elements=['path'])
             )
-            benchmark['sql_writes'] += 1
-            benchmark['sql_write_time'] += perf_counter() - start_write
+            self.benchmark.increment('sql_writes')
+            self.benchmark.increment('sql_write_time', perf_counter() - start_write)
+        self.benchmark.increment('sql_transaction_time', perf_counter() - start_sql)
 
-        batch_child_ids = {path: article_ids[path] for path in child_paths - missing_paths}
-        for batch in batches(missing_paths, 30000):
+        start_sql = perf_counter()
+        with self.engine.begin() as conn:
             start_read = perf_counter()
-            rows = conn.execute(
-                sa.select(articles.c.path, articles.c.id)
-                .where(articles.c.path.in_(batch))
-            )
-            benchmark['sql_reads'] += 1
+            article_id = conn.execute(
+                articles.select().with_only_columns(articles.c.id).where(articles.c.path == seed_entry)
+            ).scalar_one()
+            self.benchmark.increment('sql_reads')
+            self.benchmark.increment('sql_read_time', perf_counter() - start_read)
 
-            batch_child_ids.update(rows.all())
-            benchmark['sql_read_time'] += perf_counter() - start_read
-
-        edge_rows = (
-            {'parent_id': parent_id, 'child_id': batch_child_ids[path]}
-            for parent_id, children, cache_hit in parent_batch
-            if not cache_hit
-            for path in children
-        )
-        while True:
-            start_write = perf_counter()
-            batch = list(islice(edge_rows, 15000))
-            if not batch:
-                break
-            conn.execute(edge_insert, batch)
-            benchmark['sql_writes'] += 1
-            benchmark['sql_write_time'] += perf_counter() - start_write
-
-        new_child_ids = (batch_child_ids[path] for path in batch_new_children)
-        for batch in batches(new_child_ids, 7500):
             start_write = perf_counter()
             conn.execute(
-                insert(seed_nodes)
-                .values([
-                    {
-                        'seed_id': seed_id,
-                        'article_id': child_id,
-                        'depth': depth,
-                        'expanded': False
-                    }
-                    for child_id in batch
-                ])
-                .on_conflict_do_update(
-                    index_elements=['seed_id', 'article_id'],
-                    set_={'depth': depth},
-                    where=seed_nodes.c.depth > depth
+                insert(seeds).values(article_id=article_id, max_depth=max_depth).on_conflict_do_update(
+                    index_elements=['article_id'],
+                    set_={'max_depth': max_depth},
+                    where=seeds.c.max_depth < max_depth
                 )
             )
-            benchmark['sql_writes'] += 1
-            benchmark['sql_write_time'] += perf_counter() - start_write
+            self.benchmark.increment('sql_writes')
+            self.benchmark.increment('sql_write_time', perf_counter() - start_write)
 
-        parent_ids = [parent_id for parent_id, _, _ in parent_batch]
-        unscanned_parent_ids = [
-            parent_id for parent_id, _, cache_hit in parent_batch
-            if not cache_hit
-        ]
+            start_read = perf_counter()
+            seed_id = conn.execute(
+                sa.select(seeds.c.id).where(seeds.c.article_id == article_id)
+            ).scalar_one()
+            self.benchmark.increment('sql_reads')
+            self.benchmark.increment('sql_read_time', perf_counter() - start_read)
 
-        if unscanned_parent_ids:
             start_write = perf_counter()
             conn.execute(
-                sa.update(articles)
-                .where(articles.c.id.in_(unscanned_parent_ids))
-                .values(scanned=True)
+                insert(seed_nodes).values(
+                    seed_id=seed_id,
+                    article_id=article_id,
+                    depth=1,
+                    expanded=False
+                ).on_conflict_do_nothing(
+                    index_elements=['seed_id', 'article_id']
+                )
             )
-            benchmark['sql_writes'] += 1
-            benchmark['sql_write_time'] += perf_counter() - start_write
+            self.benchmark.increment('sql_writes')
+            self.benchmark.increment('sql_write_time', perf_counter() - start_write)
+        self.benchmark.increment('sql_transaction_time', perf_counter() - start_sql)
 
-        start_write = perf_counter()
-        conn.execute(
-            sa.update(seed_nodes)
-            .where(
-                seed_nodes.c.seed_id == seed_id,
-                seed_nodes.c.article_id.in_(parent_ids)
+        return seed_id
+
+    def get_stored_children(self, parent_ids):
+        child_articles = articles.alias('child_articles')
+        query = (
+            sa.select(articles.c.id, child_articles.c.path)
+            .select_from(
+                articles
+                .outerjoin(edges, edges.c.parent_id == articles.c.id)
+                .outerjoin(child_articles, child_articles.c.id == edges.c.child_id)
             )
-            .values(expanded=True)
+            .where(articles.c.id.in_(parent_ids), articles.c.scanned.is_(True))
         )
-        benchmark['sql_writes'] += 1
-        benchmark['sql_write_time'] += perf_counter() - start_write
+        stored_children = defaultdict(set)
 
-    article_ids.update((path, batch_child_ids[path]) for path in missing_paths)
-    benchmark['sql_transaction_time'] += perf_counter() - start
-
-
-def crawl(zim, seed_entry, seed_id, max_depth, path_cache):
-    depth = 1
-    frontier = [seed_entry]
-    visited = {seed_entry}
-    article_ids = {}
-
-    while frontier and depth < max_depth:
-        frontier.sort()
-        benchmark['frontier_sizes'][depth] = len(frontier)
-        next_frontier = []
-        parent_batch = []
-        batch_new_children = set()
-        batch_edge_count = 0
-        uncached = {path for path in frontier if path not in article_ids}
-
-        if uncached:
+        with self.engine.connect() as conn:
             start = perf_counter()
-            with engine.connect() as conn:
-                for batch in batches(uncached, 30000):
-                    rows = conn.execute(
-                        sa.select(articles.c.path, articles.c.id)
-                        .where(articles.c.path.in_(batch))
+            for parent_id, child_path in conn.execute(query):
+                children = stored_children[parent_id]
+                if child_path is not None and not child_path.startswith('_assets_'):
+                    children.add(child_path)
+
+            self.benchmark.increment('sql_reads')
+            self.benchmark.increment('sql_read_time', perf_counter() - start)
+
+        return dict(stored_children)
+
+    def store_children(self, parent_batch, seed_id, depth, article_ids, batch_new_children):
+        start = perf_counter()
+        child_paths = {path for _, children, _ in parent_batch for path in children}
+        missing_paths = child_paths - article_ids.keys()
+        with self.engine.begin() as conn:
+            for batch in batches(missing_paths, 15000):
+                start_write = perf_counter()
+                conn.execute(
+                    article_insert,
+                    [
+                        {'path': path, 'scanned': False}
+                        for path in batch
+                    ],
+                )
+                self.benchmark.increment('sql_writes')
+                self.benchmark.increment('sql_write_time', perf_counter() - start_write)
+
+            batch_child_ids = {path: article_ids[path] for path in child_paths - missing_paths}
+            for batch in batches(missing_paths, 30000):
+                start_read = perf_counter()
+                rows = conn.execute(
+                    sa.select(articles.c.path, articles.c.id)
+                    .where(articles.c.path.in_(batch))
+                )
+                self.benchmark.increment('sql_reads')
+
+                batch_child_ids.update(rows.all())
+                self.benchmark.increment('sql_read_time', perf_counter() - start_read)
+
+            edge_rows = (
+                {'parent_id': parent_id, 'child_id': batch_child_ids[path]}
+                for parent_id, children, cache_hit in parent_batch
+                if not cache_hit
+                for path in children
+            )
+            while True:
+                start_write = perf_counter()
+                batch = list(islice(edge_rows, 15000))
+                if not batch:
+                    break
+                conn.execute(edge_insert, batch)
+                self.benchmark.increment('sql_writes')
+                self.benchmark.increment('sql_write_time', perf_counter() - start_write)
+
+            new_child_ids = (batch_child_ids[path] for path in batch_new_children)
+            for batch in batches(new_child_ids, 7500):
+                start_write = perf_counter()
+                conn.execute(
+                    insert(seed_nodes)
+                    .values([
+                        {
+                            'seed_id': seed_id,
+                            'article_id': child_id,
+                            'depth': depth,
+                            'expanded': False
+                        }
+                        for child_id in batch
+                    ])
+                    .on_conflict_do_update(
+                        index_elements=['seed_id', 'article_id'],
+                        set_={'depth': depth},
+                        where=seed_nodes.c.depth > depth
                     )
-                    article_ids.update(rows.all())
-                    benchmark['sql_reads'] += 1
-            benchmark['sql_read_time'] += perf_counter() - start
+                )
+                self.benchmark.increment('sql_writes')
+                self.benchmark.increment('sql_write_time', perf_counter() - start_write)
 
-        for path_batch in batches(frontier, 256):
-            parent_ids = [article_ids[path] for path in path_batch]
-            stored_children = get_stored_children(parent_ids)
+            parent_ids = [parent_id for parent_id, _, _ in parent_batch]
+            unscanned_parent_ids = [
+                parent_id for parent_id, _, cache_hit in parent_batch
+                if not cache_hit
+            ]
 
-            for path in path_batch:
-                benchmark['articles_visited'] += 1
-                parent_id = article_ids[path]
-                children = stored_children.get(parent_id)
-                cache_hit = children is not None
+            if unscanned_parent_ids:
+                start_write = perf_counter()
+                conn.execute(
+                    sa.update(articles)
+                    .where(articles.c.id.in_(unscanned_parent_ids))
+                    .values(scanned=True)
+                )
+                self.benchmark.increment('sql_writes')
+                self.benchmark.increment('sql_write_time', perf_counter() - start_write)
 
-                if children is None:
-                    benchmark['cache_misses'] += 1
-                    children = get_children(zim, path, path_cache)
-                else:
-                    benchmark['cache_hits'] += 1
+            start_write = perf_counter()
+            conn.execute(
+                sa.update(seed_nodes)
+                .where(
+                    seed_nodes.c.seed_id == seed_id,
+                    seed_nodes.c.article_id.in_(parent_ids)
+                )
+                .values(expanded=True)
+            )
+            self.benchmark.increment('sql_writes')
+            self.benchmark.increment('sql_write_time', perf_counter() - start_write)
 
-                if parent_batch and (len(parent_batch) >= 64 or batch_edge_count + len(children) > 7500):
-                    store_children(parent_batch, seed_id, depth + 1, article_ids, batch_new_children)
-                    parent_batch.clear()
-                    batch_new_children.clear()
-                    batch_edge_count = 0
+        article_ids.update((path, batch_child_ids[path]) for path in missing_paths)
+        self.benchmark.increment('sql_transaction_time', perf_counter() - start)
 
-                parent_batch.append((parent_id, children, cache_hit))
-                batch_edge_count += len(children)
-                benchmark['edges_processed'] += len(children)
-                new_children = children - visited
-                batch_new_children.update(new_children)
+    def get_article_ids(self, paths):
+        article_ids = {}
 
-                if depth + 1 < max_depth:
-                    next_frontier.extend(new_children)
+        with self.engine.connect() as conn:
+            for batch in batches(paths, 30000):
+                start = perf_counter()
+                rows = conn.execute(
+                    sa.select(articles.c.path, articles.c.id)
+                    .where(articles.c.path.in_(batch))
+                )
+                article_ids.update(rows.all())
+                self.benchmark.increment('sql_reads')
+                self.benchmark.increment('sql_read_time', perf_counter() - start)
 
-                visited.update(new_children)
+        return article_ids
 
-        if parent_batch:
-            store_children(parent_batch, seed_id, depth + 1, article_ids, batch_new_children)
-        frontier = next_frontier
-        depth += 1
+
+class Crawler:
+    def __init__(self, reader, store, benchmark):
+        self.reader = reader
+        self.store = store
+        self.benchmark = benchmark
+
+    def crawl(self, seed_entry, seed_id, max_depth):
+        depth = 1
+        frontier = [seed_entry]
+        visited = {seed_entry}
+        article_ids = {}
+
+        while frontier and depth < max_depth:
+            frontier.sort()
+            self.benchmark.metrics['frontier_sizes'][depth] = len(frontier)
+            next_frontier = []
+            parent_batch = []
+            batch_new_children = set()
+            batch_edge_count = 0
+            uncached = {path for path in frontier if path not in article_ids}
+
+            if uncached:
+                article_ids.update(self.store.get_article_ids(uncached))
+
+            for path_batch in batches(frontier, 256):
+                parent_ids = [article_ids[path] for path in path_batch]
+                stored_children = self.store.get_stored_children(parent_ids)
+
+                for path in path_batch:
+                    self.benchmark.increment('articles_visited')
+                    parent_id = article_ids[path]
+                    children = stored_children.get(parent_id)
+                    cache_hit = children is not None
+
+                    if children is None:
+                        self.benchmark.increment('cache_misses')
+                        children = self.reader.get_children(path)
+                    else:
+                        self.benchmark.increment('cache_hits')
+
+                    if parent_batch and (len(parent_batch) >= 64 or batch_edge_count + len(children) > 7500):
+                        self.store.store_children(parent_batch, seed_id, depth + 1, article_ids, batch_new_children)
+                        parent_batch.clear()
+                        batch_new_children.clear()
+                        batch_edge_count = 0
+
+                    parent_batch.append((parent_id, children, cache_hit))
+                    batch_edge_count += len(children)
+                    self.benchmark.increment('edges_processed', len(children))
+                    new_children = children - visited
+                    batch_new_children.update(new_children)
+
+                    if depth + 1 < max_depth:
+                        next_frontier.extend(new_children)
+
+                    visited.update(new_children)
+
+            if parent_batch:
+                self.store.store_children(parent_batch, seed_id, depth + 1, article_ids, batch_new_children)
+            frontier = next_frontier
+            depth += 1
 
 
 def main():
-    start = perf_counter()
-    tracemalloc.start()
-
-    zim = Archive(zim_path)
-
-    # insert bugfix diagnostics here
-
-    path_cache = {}
+    benchmark = Benchmark()
     app_plugs = projects / 'ontology' / 'app_plugs'
-
-    for plug_path in app_plugs.glob('*_plug.json'):
-        plug = json.loads(plug_path.read_text(encoding='utf-8'))
-        for alias in plug['aliases']:
-            path_cache[alias] = plug['destination_path']
+    reader = ZimReader(zim_path, benchmark, app_plugs)
+    store = GraphStore(engine, benchmark)
 
     seed = sys.argv[1] if len(sys.argv) > 1 else input('Seed article: ').strip()
     max_depth = int(sys.argv[2] if len(sys.argv) > 2 else input('Maximum depth: ').strip())
 
     try:
-        seed_entry = resolve_path(zim, seed, path_cache)
+        seed_entry = reader.resolve_path(seed)
     except KeyError:
         seed = input('That was not a valid seed. Try something useful (e.g. Mathematics): ').strip()
-        seed_entry = resolve_path(zim, seed, path_cache)
+        seed_entry = reader.resolve_path(seed)
 
-    start_sql = perf_counter()
-    with engine.begin() as conn:
-        start_write = perf_counter()
-        conn.execute(
-            insert(articles).values(
-                path=seed_entry, scanned=False
-            ).on_conflict_do_nothing(index_elements=['path'])
-        )
-        benchmark['sql_writes'] += 1
-        benchmark['sql_write_time'] += perf_counter() - start_write
-    benchmark['sql_transaction_time'] += perf_counter() - start_sql
+    seed_id = store.initialize_seed(seed_entry, max_depth)
+    crawler = Crawler(reader, store, benchmark)
+    crawler.crawl(seed_entry, seed_id, max_depth)
 
-    start_sql = perf_counter()
-    with engine.begin() as conn:
-        start_read = perf_counter()
-        article_id = conn.execute(
-            articles.select().with_only_columns(articles.c.id).where(articles.c.path == seed_entry)
-        ).scalar_one()
-        benchmark['sql_reads'] += 1
-        benchmark['sql_read_time'] += perf_counter() - start_read
-
-        start_write = perf_counter()
-        conn.execute(
-            insert(seeds).values(article_id=article_id, max_depth=max_depth).on_conflict_do_update(
-                index_elements=['article_id'],
-                set_={'max_depth': max_depth},
-                where=seeds.c.max_depth < max_depth
-            )
-        )
-        benchmark['sql_writes'] += 1
-        benchmark['sql_write_time'] += perf_counter() - start_write
-
-        start_read = perf_counter()
-        seed_id = conn.execute(
-            sa.select(seeds.c.id).where(seeds.c.article_id == article_id)
-        ).scalar_one()
-        benchmark['sql_reads'] += 1
-        benchmark['sql_read_time'] += perf_counter() - start_read
-
-        start_write = perf_counter()
-        conn.execute(
-            insert(seed_nodes).values(
-                seed_id=seed_id,
-                article_id=article_id,
-                depth=1,
-                expanded=False
-            ).on_conflict_do_nothing(
-                index_elements=['seed_id', 'article_id']
-            )
-        )
-        benchmark['sql_writes'] += 1
-        benchmark['sql_write_time'] += perf_counter() - start_write
-    benchmark['sql_transaction_time'] += perf_counter() - start_sql
-
-    crawl(zim, seed_entry, seed_id, max_depth, path_cache)
-
-    _, peak = tracemalloc.get_traced_memory()
-
-    benchmark['peak_python_mib'] = peak / 1024 ** 2
-    benchmark['elapsed_seconds'] = perf_counter() - start
-    benchmark['database_bytes'] = db_path.stat().st_size
+    benchmark.finalize(db_path)
 
     results_path = Path(__file__).resolve().parent / 'benchmarks' / 'results.csv'
 
@@ -530,7 +563,7 @@ def main():
         'test_id': sys.argv[4] if len(sys.argv) > 4 else '',
         'seed': seed,
         'depth': max_depth,
-        **benchmark
+        **benchmark.metrics
     }
 
     row['frontier_sizes'] = json.dumps(row['frontier_sizes'])
