@@ -11,6 +11,7 @@ Starting from a specified Wikipedia article, the crawler traverses internal link
 The architecture supports multiple independent seed articles, configurable traversal depths, and reuse of previously extracted article relationships.
 
 Implemented optimizations include path-resolution caching, direct HTML parsing with `lxml`, single-pass link extraction that skips excluded HTML subtrees, batched database reads and writes, and elimination of redundant writes for previously scanned articles.
+
 ## Features
 
 - Offline Wikipedia article extraction from ZIM archives.
@@ -111,6 +112,7 @@ projects/
     │   ├── v4_benchmark_results.md
     │   ├── v5_benchmark_results.md
     │   ├── v6_benchmark_results.md
+    │   ├── v7_benchmark_results.md
     │   └── benchmark_results.md
     ├── database.py
     ├── runscript.py
@@ -126,14 +128,14 @@ Benchmark findings and optimization decisions are documented in version-specific
 
 ## Requirements
 
-- Python 3.9.6
-- SQLAlchemy 2.0
-- libzim
-- lxml
+- Python 3.14.0
+- SQLAlchemy 2.1.9
+- libzim 4.1.0
+- lxml 6.2.1
 
 ## Current Status
 
-Core extraction, traversal, persistence, performance instrumentation, automated benchmark execution, CSV result collection, and comparative benchmark analysis have been implemented. Comparative benchmarking for S1 through S4 is complete through v6.
+Core extraction, traversal, persistence, performance instrumentation, automated benchmark execution, CSV result collection, and comparative benchmark analysis have been implemented. Comparative benchmarking for S1 through S4 is complete through v7.
 
 The project remains under active development and is not considered production-ready.
 
