@@ -10,7 +10,7 @@ Starting from a specified Wikipedia article, the crawler traverses internal link
 
 The architecture supports multiple independent seed articles, configurable traversal depths, and reuse of previously extracted article relationships.
 
-Implemented optimizations include path-resolution caching, direct HTML parsing with `lxml`, single-pass link extraction that skips excluded HTML subtrees, batched database reads and writes, and elimination of redundant writes for previously scanned articles.
+Implemented optimizations include path-resolution caching, direct HTML parsing with `lxml`, single-pass link extraction that skips excluded HTML subtrees, batched database reads and writes, elimination of redundant writes for previously scanned articles, and size-based filtering of ZIM entries during meta-refresh detection.
 
 ## Features
 
@@ -36,17 +36,23 @@ The project consists of two Python modules, a Windows batch script, and a PowerS
 
 ### `runscript.py`
 
-Implements the crawling workflow:
+Implements the crawling workflow through four classes:
 
-1. Open the Wikipedia ZIM archive.
-2. Load application plugs into the path-resolution cache to correct missing or incorrect ZIM path mappings.
-3. Accept a seed article, maximum traversal depth, and optional benchmark version and test identifier.
-4. Resolve the seed article and initialize its traversal state.
-5. Traverse articles breadth-first, retrieving stored relationships and article identifiers in batches.
-6. For unscanned articles, parse the HTML with `lxml` and locate the article container with XPath. Collect internal links in a single traversal that skips excluded HTML subtrees, then resolve their destinations.
+- `Benchmark`: Collects, aggregates, and records performance measurements.
+- `ZimReader`: Manages ZIM archive access, application plugs, path resolution, redirect detection, and HTML link extraction.
+- `GraphStore`: Manages database queries, article identifiers, graph persistence, traversal state, and transaction batching.
+- `Crawler`: Coordinates breadth-first traversal and article expansion.
+
+The crawling workflow proceeds as follows:
+
+1. Open the Wikipedia ZIM archive and initialize the path-resolution cache with application plugs.
+2. Accept a seed article, maximum traversal depth, and optional benchmark version and test identifier.
+3. Resolve the seed article and initialize its traversal state.
+4. Traverse articles breadth-first, retrieving stored relationships and article identifiers in batches.
+5. For unscanned articles, parse the HTML with `lxml`, locate the article container with XPath, and collect internal links in a single traversal that skips excluded HTML subtrees.
+6. Resolve link destinations using cached paths, native ZIM redirects, and size-based meta-refresh detection.
 7. Persist newly extracted article relationships in batches and update discovery depth and expansion status for the current seed.
-8. Collect performance metrics for extraction, traversal, database operations, memory usage, and execution time.
-9. Append benchmark measurements to the results CSV.
+8. Collect performance metrics throughout execution and append the benchmark measurements to the results CSV upon completion.
 
 ### `database.py`
 
@@ -113,6 +119,7 @@ projects/
     │   ├── v5_benchmark_results.md
     │   ├── v6_benchmark_results.md
     │   ├── v7_benchmark_results.md
+    │   ├── v8_benchmark_results.md
     │   └── benchmark_results.md
     ├── database.py
     ├── runscript.py
@@ -135,7 +142,7 @@ Benchmark findings and optimization decisions are documented in version-specific
 
 ## Current Status
 
-Core extraction, traversal, persistence, performance instrumentation, automated benchmark execution, CSV result collection, and comparative benchmark analysis have been implemented. Comparative benchmarking for S1 through S4 is complete through v7.
+Core extraction, traversal, persistence, performance instrumentation, automated benchmark execution, CSV result collection, and comparative benchmark analysis have been implemented. Comparative benchmarking for S1 through S4 is complete through v8.
 
 The project remains under active development and is not considered production-ready.
 
@@ -144,7 +151,7 @@ The project remains under active development and is not considered production-re
 - Functional correctness has not been comprehensively validated.
 - Cross-version comparisons cover tests S1-S4; the remaining benchmark cases and repeated measurements are pending.
 - Error handling and recovery require further hardening.
-- ZIM access remains the dominant performance bottleneck.
+- ZIM access remains the largest measured execution cost, while database transactions account for a substantial share of the remaining execution time.
 - Scalability at greater graph depths remains to be established.
 
 ## Development Roadmap
