@@ -148,6 +148,11 @@ class ZimReader:
 
         start = perf_counter()
         item = entry.get_item()
+        if item.size > 2048:
+            self.path_cache[original_path] = original_path
+            self.benchmark.increment('zim_operations')
+            self.benchmark.increment('zim_time', perf_counter() - start)
+            return original_path
         content = item.content
         self.benchmark.increment('zim_operations')
         self.benchmark.increment('zim_time', perf_counter() - start)
@@ -555,9 +560,7 @@ def main():
     crawler.crawl(seed_entry, seed_id, max_depth)
 
     benchmark.finalize(db_path)
-
     results_path = Path(__file__).resolve().parent / 'benchmarks' / 'results.csv'
-
     row = {
         'version': sys.argv[3] if len(sys.argv) > 3 else '',
         'test_id': sys.argv[4] if len(sys.argv) > 4 else '',
@@ -565,10 +568,9 @@ def main():
         'depth': max_depth,
         **benchmark.metrics
     }
-
     row['frontier_sizes'] = json.dumps(row['frontier_sizes'])
     print(row)
-
+    #
     # with results_path.open('r', newline='', encoding='utf-8') as file:
     #     columns = next(csv.reader(file))
     #
