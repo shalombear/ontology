@@ -579,6 +579,5 @@ def main():
     #     writer = csv.DictWriter(file, fieldnames=columns)
     #     writer.writerow(row)
 
-
 if __name__ == '__main__':
     main()
