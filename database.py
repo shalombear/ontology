@@ -16,6 +16,7 @@ engine = sa.create_engine(f"sqlite:///{db_path.as_posix()}")
 def enable_foreign_keys(dbapi_connection, _connection_record):
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.execute("PRAGMA cache_size=-524288")
     cursor.close()
 
 
@@ -32,7 +33,8 @@ edges = sa.Table(
     'edges', metadata,
     sa.Column('parent_id', sa.Integer, sa.ForeignKey('articles.id'), nullable=False),
     sa.Column('child_id', sa.Integer, sa.ForeignKey('articles.id'), nullable=False),
-    sa.PrimaryKeyConstraint('parent_id', 'child_id')
+    sa.PrimaryKeyConstraint('parent_id', 'child_id'),
+    sqlite_with_rowid = False
 )
 
 seeds = sa.Table(
@@ -48,7 +50,8 @@ seed_nodes = sa.Table(
     sa.Column('article_id', sa.Integer, sa.ForeignKey('articles.id'), nullable=False),
     sa.Column('depth', sa.Integer, nullable=False),
     sa.Column('expanded', sa.Boolean, nullable=False, server_default='0'),
-    sa.PrimaryKeyConstraint('seed_id', 'article_id')
+    sa.PrimaryKeyConstraint('seed_id', 'article_id'),
+    sqlite_with_rowid = False
 )
 
 

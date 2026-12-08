@@ -28,6 +28,11 @@ meta_refresh_xpath = etree.XPath(
 )
 edge_insert = insert(edges).on_conflict_do_nothing(index_elements=['parent_id', 'child_id'])
 article_insert = insert(articles).on_conflict_do_nothing(index_elements=['path'])
+seed_node_insert = insert(seed_nodes).on_conflict_do_update(
+    index_elements=['seed_id', 'article_id'],
+    set_={'depth': sa.literal_column('excluded.depth')},
+    where=seed_nodes.c.depth == sa.literal_column('excluded.depth')
+)
 
 drops = '.hatnote, .sidebar, .navbox, .mw-references-wrap, .mw-cite-backlink, .mw-editsection, .navbox-styles'
 drops += ', .reference, .cite-bracket, .Z3988, .refbegin, .toclimit-3, style, .mw-empty-elt, .reflist'
@@ -223,7 +228,8 @@ class ZimReader:
             start = perf_counter()
 
             if any(link.get('href', '').endswith('download_error_placeholder.css') for link in document.iter('link')):
-                print(f'ZIM article unavailable: {path}', flush=True)
+                if not path.startswith('List_of_'):
+                    print(f'ZIM article unavailable: {path}', flush=True)
                 return set()
             self.benchmark.increment('parse_time', perf_counter() - start)
 
@@ -367,7 +373,7 @@ class GraphStore:
         child_paths = {path for _, children, _ in parent_batch for path in children}
         missing_paths = child_paths - article_ids.keys()
         with self.engine.begin() as conn:
-            for batch in batches(missing_paths, 15000):
+            for batch in batches(sorted(missing_paths), 15000):
                 start_write = perf_counter()
                 conn.execute(
                     article_insert,
@@ -392,10 +398,10 @@ class GraphStore:
                 self.benchmark.increment('sql_read_time', perf_counter() - start_read)
 
             edge_rows = (
-                {'parent_id': parent_id, 'child_id': batch_child_ids[path]}
-                for parent_id, children, cache_hit in parent_batch
+                {'parent_id': parent_id, 'child_id': child_id}
+                for parent_id, children, cache_hit in sorted(parent_batch, key=lambda row: row[0])
                 if not cache_hit
-                for path in children
+                for child_id in sorted(batch_child_ids[path] for path in children)
             )
             while True:
                 start_write = perf_counter()
@@ -410,8 +416,8 @@ class GraphStore:
             for batch in batches(new_child_ids, 7500):
                 start_write = perf_counter()
                 conn.execute(
-                    insert(seed_nodes)
-                    .values([
+                    seed_node_insert,
+                    [
                         {
                             'seed_id': seed_id,
                             'article_id': child_id,
@@ -419,12 +425,7 @@ class GraphStore:
                             'expanded': False
                         }
                         for child_id in batch
-                    ])
-                    .on_conflict_do_update(
-                        index_elements=['seed_id', 'article_id'],
-                        set_={'depth': depth},
-                        where=seed_nodes.c.depth > depth
-                    )
+                    ]
                 )
                 self.benchmark.increment('sql_writes')
                 self.benchmark.increment('sql_write_time', perf_counter() - start_write)
@@ -517,7 +518,7 @@ class Crawler:
                     else:
                         self.benchmark.increment('cache_hits')
 
-                    if parent_batch and (len(parent_batch) >= 64 or batch_edge_count + len(children) > 7500):
+                    if parent_batch and (len(parent_batch) >= 1024 or batch_edge_count + len(children) > 120000):
                         self.store.store_children(parent_batch, seed_id, depth + 1, article_ids, batch_new_children)
                         parent_batch.clear()
                         batch_new_children.clear()
