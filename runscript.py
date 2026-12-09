@@ -14,7 +14,7 @@ import sqlalchemy as sa
 from libzim.reader import Archive
 from sqlalchemy.dialects.sqlite import insert
 
-from database import engine, articles, edges, seeds, seed_nodes, db_path
+from database import engine, articles, edges, seeds, seed_nodes, db_path, crawl_errors
 
 projects = Path(__file__).resolve().parent.parent
 zim_path = projects / 'data' / 'wiki' / 'wikipedia_en_all_nopic_2026-06.zim'
@@ -32,6 +32,10 @@ seed_node_insert = insert(seed_nodes).on_conflict_do_update(
     index_elements=['seed_id', 'article_id'],
     set_={'depth': sa.literal_column('excluded.depth')},
     where=seed_nodes.c.depth == sa.literal_column('excluded.depth')
+)
+error_insert = insert(crawl_errors).on_conflict_do_update(
+    index_elements=['source_path', 'target_path', 'error_type'],
+    set_={'occurrences': crawl_errors.c.occurrences + 1},
 )
 
 drops = '.hatnote, .sidebar, .navbox, .mw-references-wrap, .mw-cite-backlink, .mw-editsection, .navbox-styles'
@@ -106,6 +110,7 @@ class ZimReader:
         self.zim = Archive(archive_path)
         self.path_cache = {}
         self.benchmark = benchmark
+        self.errors = []
 
         for plug_path in app_plugs.glob('*_plug.json'):
             plug = json.loads(plug_path.read_text(encoding='utf-8'))
@@ -228,8 +233,12 @@ class ZimReader:
             start = perf_counter()
 
             if any(link.get('href', '').endswith('download_error_placeholder.css') for link in document.iter('link')):
-                if not path.startswith('List_of_'):
-                    print(f'ZIM article unavailable: {path}', flush=True)
+                self.errors.append({
+                    'source_path': path,
+                    'target_path': path,
+                    'href': None,
+                    'error_type': 'unavailable article'
+                })
                 return set()
             self.benchmark.increment('parse_time', perf_counter() - start)
 
@@ -272,7 +281,12 @@ class ZimReader:
                 if not resolved_path.startswith('_assets_'):
                     resolved_paths.add(resolved_path)
             except KeyError:
-                print(f'{path!r} contains href={paths[child_path]!r}. Lookup path: {child_path!r}', flush=True)
+                self.errors.append({
+                    'source_path': path,
+                    'target_path': child_path,
+                    'href': paths[child_path],
+                    'error_type': 'missing_path'
+                })
                 continue
 
         resolved_paths.discard(path)
@@ -368,7 +382,8 @@ class GraphStore:
 
         return dict(stored_children)
 
-    def store_children(self, parent_batch, seed_id, depth, article_ids, batch_new_children):
+    def store_children(self, parent_batch, seed_id, depth,
+                       article_ids, batch_new_children, errors):
         start = perf_counter()
         child_paths = {path for _, children, _ in parent_batch for path in children}
         missing_paths = child_paths - article_ids.keys()
@@ -458,6 +473,8 @@ class GraphStore:
             self.benchmark.increment('sql_writes')
             self.benchmark.increment('sql_write_time', perf_counter() - start_write)
 
+            self.store_errors(conn, errors)
+
         article_ids.update((path, batch_child_ids[path]) for path in missing_paths)
         self.benchmark.increment('sql_transaction_time', perf_counter() - start)
 
@@ -476,6 +493,13 @@ class GraphStore:
                 self.benchmark.increment('sql_read_time', perf_counter() - start)
 
         return article_ids
+
+    def store_errors(self, conn, errors):
+        if errors:
+            start = perf_counter()
+            conn.execute(error_insert, errors)
+            self.benchmark.increment('sql_writes')
+            self.benchmark.increment('sql_write_time', perf_counter() - start)
 
 
 class Crawler:
@@ -519,7 +543,9 @@ class Crawler:
                         self.benchmark.increment('cache_hits')
 
                     if parent_batch and (len(parent_batch) >= 1024 or batch_edge_count + len(children) > 120000):
-                        self.store.store_children(parent_batch, seed_id, depth + 1, article_ids, batch_new_children)
+                        self.store.store_children(parent_batch, seed_id, depth + 1,
+                                                  article_ids, batch_new_children, self.reader.errors)
+                        self.reader.errors.clear()
                         parent_batch.clear()
                         batch_new_children.clear()
                         batch_edge_count = 0
@@ -536,7 +562,9 @@ class Crawler:
                     visited.update(new_children)
 
             if parent_batch:
-                self.store.store_children(parent_batch, seed_id, depth + 1, article_ids, batch_new_children)
+                self.store.store_children(parent_batch, seed_id, depth + 1,
+                                          article_ids, batch_new_children, self.reader.errors)
+                self.reader.errors.clear()
             frontier = next_frontier
             depth += 1
 

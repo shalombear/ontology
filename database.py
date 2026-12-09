@@ -55,6 +55,17 @@ seed_nodes = sa.Table(
     sqlite_with_rowid = False
 )
 
+crawl_errors = sa.Table(
+    'crawl_errors', metadata,
+    sa.Column('id', sa.Integer, primary_key=True),
+    sa.Column('source_path', sa.Text, nullable=False),
+    sa.Column('target_path', sa.Text, nullable=False),
+    sa.Column('href', sa.Text),
+    sa.Column('error_type', sa.Text, nullable=False),
+    sa.Column('occurrences', sa.Integer, nullable=False, server_default='1'),
+    sa.UniqueConstraint('source_path', 'target_path', 'error_type')
+)
+
 
 def load_plug(plug_path):
     plug = json.loads(plug_path.read_text(encoding='utf-8'))
