@@ -10,8 +10,7 @@ Starting from a specified Wikipedia article, the crawler traverses internal link
 
 The architecture supports multiple independent seed articles, configurable traversal depths, and reuse of previously extracted article relationships.
 
-Implemented optimizations include path-resolution caching, direct HTML parsing with `lxml`, single-pass link extraction that skips excluded HTML subtrees, batched database reads and writes, elimination of redundant writes for previously scanned articles, and size-based filtering of ZIM entries during meta-refresh detection.
-
+Implemented optimizations include path-resolution caching, direct HTML parsing with `lxml`, single-pass link extraction that skips excluded HTML subtrees, batched and sorted database insertions, reusable UPSERT statements, elimination of redundant writes, `WITHOUT ROWID` tables for composite primary keys, and SQLite page-cache and page-size tuning.
 ## Features
 
 - Offline Wikipedia article extraction from ZIM archives.
@@ -21,6 +20,7 @@ Implemented optimizations include path-resolution caching, direct HTML parsing w
 - Persistent article and directed-edge storage in SQLite.
 - Support for overlapping seed graphs with independent discovery-depth and expansion tracking.
 - Reuse of previously extracted article relationships.
+- Persistent logging of unresolved article paths and unavailable ZIM articles, with deduplication and occurrence counting.
  
 ## Benchmarking
 
@@ -52,13 +52,14 @@ The crawling workflow proceeds as follows:
 5. For unscanned articles, parse the HTML with `lxml`, locate the article container with XPath, and collect internal links in a single traversal that skips excluded HTML subtrees.
 6. Resolve link destinations using cached paths, native ZIM redirects, and size-based meta-refresh detection.
 7. Persist newly extracted article relationships in batches and update discovery depth and expansion status for the current seed.
-8. Collect performance metrics throughout execution and append the benchmark measurements to the results CSV upon completion.
+8. Buffer unresolved article paths and unavailable article records during extraction, and persist them within existing database batch transactions.
+9. Collect performance metrics throughout execution and append the benchmark measurements to the results CSV upon completion.
 
 ### `database.py`
 
 Defines the SQLite database connection and relational schema using SQLAlchemy.
 
-The database contains four tables:
+The database contains five tables:
 
 | Table | Purpose |
 |---|---|
@@ -66,12 +67,17 @@ The database contains four tables:
 | `edges` | Stores directed parent-child article relationships. |
 | `seeds` | Registers traversal seeds and their maximum depths. |
 | `seed_nodes` | Tracks article discovery depth and expansion state for each seed. |
+| `crawl_errors` | Records unresolved article paths and unavailable ZIM articles, with deduplication and occurrence counting. |
 
 Article relationships are stored globally, while traversal depth and expansion status are maintained independently for each seed.
 
 This design permits overlapping crawls without unnecessarily repeating previously completed article extraction.
 
 The module also loads database plugs at initialization, inserting article paths and predefined relationships to compensate for missing or incorrect ZIM content.
+
+The `edges` and `seed_nodes` tables use SQLite's `WITHOUT ROWID` storage architecture to reduce redundant index maintenance and database size.
+
+SQLite is configured with a 4 GiB page cache and a 16 KiB database page size to accommodate larger traversal workloads.
 
 ### `runtest.bat`
 
@@ -135,30 +141,34 @@ Benchmark findings and optimization decisions are documented in version-specific
 
 ## Requirements
 
-- Python 3.14.0
+- Python 3.14
 - SQLAlchemy 2.1.9
 - libzim 4.1.0
 - lxml 6.2.1
 
 ## Current Status
 
-Core extraction, traversal, persistence, performance instrumentation, automated benchmark execution, CSV result collection, and comparative benchmark analysis have been implemented. Comparative benchmarking for S1 through S4 is complete through v8.
+Core extraction, traversal, persistence, error logging, performance instrumentation, automated benchmark execution, and comparative benchmark analysis have been implemented.
+
+Comparative benchmarking for S1 through S4 is complete through v9. Cold-crawl database optimization is provisionally complete, with subsequent optimization efforts focused on ZIM access and link processing.
 
 The project remains under active development and is not considered production-ready.
 
-## Current limitations:
+## Current Limitations
 
 - Functional correctness has not been comprehensively validated.
-- Cross-version comparisons cover tests S1-S4; the remaining benchmark cases and repeated measurements are pending.
-- Error handling and recovery require further hardening.
-- ZIM access remains the largest measured execution cost, while database transactions account for a substantial share of the remaining execution time.
-- Scalability at greater graph depths remains to be established.
+- Repeated benchmark measurements are needed to establish statistical significance.
+- Error logging has been implemented, but error classification and automated recovery require further development.
+- ZIM access and link processing remain the dominant performance bottlenecks.
+- Scalability at greater traversal depths remains to be established.
+- Performance across overlapping seed graphs and previously populated databases requires further evaluation.
 
 ## Development Roadmap
 
-1. Establish reproducible functional tests.
-2. Complete the remaining benchmark cases and repeat measurements to assess variability and validate cross-version performance comparisons.
-3. Improve error handling and recovery.
-4. Optimize extraction and database operations.
-5. Evaluate performance across multiple seeds and traversal depths.
-6. Investigate alternative graph storage and query architectures where justified by benchmark results.
+1. Optimize ZIM access, path resolution, and link processing.
+2. Establish reproducible functional tests.
+3. Improve error classification and recovery.
+4. Evaluate scalability at greater traversal depths.
+5. Optimize warm crawls and reuse of previously extracted article relationships.
+6. Repeat benchmark measurements to assess variability and validate performance improvements.
+7. Investigate alternative graph storage and query architectures where justified by benchmark results.
