@@ -8,6 +8,8 @@ from time import perf_counter
 from urllib.parse import unquote
 from itertools import islice
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from threading import Lock, local
 
 from lxml import etree, html as lhtml
 import sqlalchemy as sa
@@ -18,7 +20,6 @@ from database import engine, articles, edges, seeds, seed_nodes, db_path, crawl_
 
 projects = Path(__file__).resolve().parent.parent
 zim_path = projects / 'data' / 'wiki' / 'wikipedia_en_all_nopic_2026-06.zim'
-article_html_parser = lhtml.HTMLParser(encoding='UTF-8', remove_comments=True)
 article_container_xpath = etree.XPath(
     'id("mw-content-text")/descendant::*[contains(concat(" ", normalize-space(@class), " "), " mw-parser-output ")][1]'
 )
@@ -93,9 +94,25 @@ class Benchmark:
         }
         tracemalloc.start()
         self.start = perf_counter()
+        self.lock = Lock()
+        self.active_timers = defaultdict(int)
+        self.timer_starts = {}
 
     def increment(self, metric, amount=1):
-        self.metrics[metric] += amount
+        with self.lock:
+            self.metrics[metric] += amount
+
+    def start_timer(self, metric):
+        with self.lock:
+            if self.active_timers[metric] == 0:
+                self.timer_starts[metric] = perf_counter()
+            self.active_timers[metric] += 1
+
+    def stop_timer(self, metric):
+        with self.lock:
+            self.active_timers[metric] -= 1
+            if self.active_timers[metric] == 0:
+                self.metrics[metric] += perf_counter() - self.timer_starts.pop(metric)
 
     def finalize(self, database_path):
         _, peak = tracemalloc.get_traced_memory()
@@ -109,28 +126,40 @@ class ZimReader:
     def __init__(self, archive_path, benchmark, app_plugs):
         self.zim = Archive(archive_path)
         self.path_cache = {}
+        self.cache_lock = Lock()
         self.benchmark = benchmark
         self.errors = []
+        self.error_lock = Lock()
+        self.thread_local = local()
 
         for plug_path in app_plugs.glob('*_plug.json'):
             plug = json.loads(plug_path.read_text(encoding='utf-8'))
             for alias in plug['aliases']:
                 self.path_cache[alias] = plug['destination_path']
 
+    def get_parser(self):
+        if not hasattr(self.thread_local, 'parser'):
+            self.thread_local.parser = lhtml.HTMLParser(
+                encoding='UTF-8',
+                remove_comments=True
+            )
+        return self.thread_local.parser
+
     def resolve_path(self, path, *, source_path=None, seen=None):
         if source_path is not None:
             path = normalize_link(path, source_path)
         if path is None:
             return None
-        if path in self.path_cache:
-            return self.path_cache[path]
+        with self.cache_lock:
+            if path in self.path_cache:
+                return self.path_cache[path]
 
-        start = perf_counter()
+        self.benchmark.start_timer('zim_time')
         try:
             entry = self.zim.get_entry_by_path(path)
         finally:
+            self.benchmark.stop_timer('zim_time')
             self.benchmark.increment('zim_operations')
-            self.benchmark.increment('zim_time', perf_counter() - start)
 
         return self._resolve_entry(entry, seen=seen)
 
@@ -140,38 +169,45 @@ class ZimReader:
 
         original_path = entry.path
 
-        if original_path in self.path_cache:
-            return self.path_cache[original_path]
+        with self.cache_lock:
+            if original_path in self.path_cache:
+                return self.path_cache[original_path]
         if original_path in seen:
             raise KeyError(f'Redirect cycle at {original_path!r}')
         seen.add(original_path)
 
         if entry.is_redirect:
-            start = perf_counter()
-            target_entry = entry.get_redirect_entry()
-            self.benchmark.increment('zim_operations')
-            self.benchmark.increment('zim_time', perf_counter() - start)
+            self.benchmark.start_timer('zim_time')
+            try:
+                target_entry = entry.get_redirect_entry()
+            finally:
+                self.benchmark.stop_timer('zim_time')
+                self.benchmark.increment('zim_operations')
 
             resolved_path = self._resolve_entry(target_entry, seen=seen)
-            self.path_cache[original_path] = resolved_path
+            with self.cache_lock:
+                self.path_cache[original_path] = resolved_path
             return resolved_path
 
-        start = perf_counter()
-        item = entry.get_item()
-        if item.size > 2048:
-            self.path_cache[original_path] = original_path
+        self.benchmark.start_timer('zim_time')
+        try:
+            item = entry.get_item()
+            if item.size > 2048:
+                with self.cache_lock:
+                    self.path_cache[original_path] = original_path
+                return original_path
+            content = item.content
+        finally:
+            self.benchmark.stop_timer('zim_time')
             self.benchmark.increment('zim_operations')
-            self.benchmark.increment('zim_time', perf_counter() - start)
-            return original_path
-        content = item.content
-        self.benchmark.increment('zim_operations')
-        self.benchmark.increment('zim_time', perf_counter() - start)
         has_mrm = re.search(rb'http-equiv\s*=', content[:512], re.IGNORECASE) is not None
         if has_mrm:
-            start_parse = perf_counter()
-            document = lhtml.document_fromstring(bytes(content), parser=article_html_parser)
-            refresh = meta_refresh_xpath(document)
-            self.benchmark.increment('parse_time', perf_counter() - start_parse)
+            self.benchmark.start_timer('parse_time')
+            try:
+                document = lhtml.document_fromstring(bytes(content), parser=self.get_parser())
+                refresh = meta_refresh_xpath(document)
+            finally:
+                self.benchmark.stop_timer('parse_time')
 
             if refresh:
                 refresh_content = refresh[0].get('content', '')
@@ -204,43 +240,64 @@ class ZimReader:
                         flush=True
                     )
                     raise
-                self.path_cache[original_path] = resolved_path
+                with self.cache_lock:
+                    self.path_cache[original_path] = resolved_path
 
                 return resolved_path
-
-        self.path_cache[original_path] = original_path
+        with self.cache_lock:
+            self.path_cache[original_path] = original_path
         return original_path
 
     def get_children(self, path):
-        path = self.resolve_path(path)
-
-        start = perf_counter()
-        entry = self.zim.get_entry_by_path(path)
-        self.benchmark.increment('zim_operations')
-        self.benchmark.increment('zim_time', perf_counter() - start)
-
-        start = perf_counter()
-        html = bytes(entry.get_item().content)
-        self.benchmark.increment('zim_operations')
-        self.benchmark.increment('zim_time', perf_counter() - start)
-        start = perf_counter()
-        document = lhtml.document_fromstring(html, parser=article_html_parser)
-        matches = article_container_xpath(document)
-        article = matches[0] if matches else None
-        self.benchmark.increment('parse_time', perf_counter() - start)
-
-        if article is None:
-            start = perf_counter()
-
-            if any(link.get('href', '').endswith('download_error_placeholder.css') for link in document.iter('link')):
+        try:
+            path = self.resolve_path(path)
+        except KeyError:
+            with self.error_lock:
                 self.errors.append({
                     'source_path': path,
                     'target_path': path,
                     'href': None,
-                    'error_type': 'unavailable article'
+                    'error_type': 'missing_article'
                 })
-                return set()
-            self.benchmark.increment('parse_time', perf_counter() - start)
+            return set()
+
+        self.benchmark.start_timer('zim_time')
+        try:
+            entry = self.zim.get_entry_by_path(path)
+        finally:
+            self.benchmark.stop_timer('zim_time')
+            self.benchmark.increment('zim_operations')
+
+        self.benchmark.start_timer('zim_time')
+        try:
+            html = bytes(entry.get_item().content)
+        finally:
+            self.benchmark.stop_timer('zim_time')
+            self.benchmark.increment('zim_operations')
+
+        self.benchmark.start_timer('parse_time')
+        try:
+            document = lhtml.document_fromstring(html, parser=self.get_parser())
+            matches = article_container_xpath(document)
+            article = matches[0] if matches else None
+        finally:
+            self.benchmark.stop_timer('parse_time')
+
+        if article is None:
+            self.benchmark.start_timer('parse_time')
+
+            try:
+                if any(link.get('href', '').endswith('download_error_placeholder.css') for link in document.iter('link')):
+                    with self.error_lock:
+                        self.errors.append({
+                            'source_path': path,
+                            'target_path': path,
+                            'href': None,
+                            'error_type': 'unavailable_article'
+                        })
+                    return set()
+            finally:
+                self.benchmark.stop_timer('parse_time')
 
             print(f'\nExtraction Failed: {path}')
             print(f'MIME type: {entry.get_item().mimetype}')
@@ -250,48 +307,51 @@ class ZimReader:
             print('Body:', *(lhtml.tostring(node, encoding='unicode') for node in document.findall('body')))
             raise RuntimeError(f'Article container missing: {path}')
 
-        start = perf_counter()
-        paths = {}
-        stack = list(article.iterchildren())
+        self.benchmark.start_timer('link_processing_time')
+        try:
+            paths = {}
+            stack = list(article.iterchildren())
 
-        while stack:
-            element = stack.pop()
-            if not isinstance(element.tag, str):
-                continue
+            while stack:
+                element = stack.pop()
+                if not isinstance(element.tag, str):
+                    continue
 
-            classes = element.get('class', '').split()
-            if element.tag in excluded_tags or not excluded_classes.isdisjoint(classes):
-                continue
+                classes = element.get('class', '').split()
+                if element.tag in excluded_tags or not excluded_classes.isdisjoint(classes):
+                    continue
 
-            if element.tag == 'a' and 'href' in element.attrib:
-                href = element.attrib['href']
+                if element.tag == 'a' and 'href' in element.attrib:
+                    href = element.attrib['href']
 
-                if 'external' not in classes:
-                    normalized_path = normalize_link(href, path)
-                    if normalized_path is not None and not normalized_path.startswith('_assets_'):
-                        paths.setdefault(normalized_path, href)
+                    if 'external' not in classes:
+                        normalized_path = normalize_link(href, path)
+                        if normalized_path is not None and not normalized_path.startswith('_assets_'):
+                            paths.setdefault(normalized_path, href)
 
-            stack.extend(element.iterchildren())
+                stack.extend(element.iterchildren())
 
-        resolved_paths = set()
+            resolved_paths = set()
 
-        for child_path in paths:
-            try:
-                resolved_path = self.resolve_path(child_path)
-                if not resolved_path.startswith('_assets_'):
-                    resolved_paths.add(resolved_path)
-            except KeyError:
-                self.errors.append({
-                    'source_path': path,
-                    'target_path': child_path,
-                    'href': paths[child_path],
-                    'error_type': 'missing_path'
-                })
-                continue
+            for child_path in paths:
+                try:
+                    resolved_path = self.resolve_path(child_path)
+                    if not resolved_path.startswith('_assets_'):
+                        resolved_paths.add(resolved_path)
+                except KeyError:
+                    with self.error_lock:
+                        self.errors.append({
+                            'source_path': path,
+                            'target_path': child_path,
+                            'href': paths[child_path],
+                            'error_type': 'missing_path'
+                        })
+                    continue
 
-        resolved_paths.discard(path)
+            resolved_paths.discard(path)
+        finally:
+            self.benchmark.stop_timer('link_processing_time')
 
-        self.benchmark.increment('link_processing_time', perf_counter() - start)
         return resolved_paths
 
 
@@ -598,13 +658,14 @@ def main():
         **benchmark.metrics
     }
     row['frontier_sizes'] = json.dumps(row['frontier_sizes'])
+    print(row)
 
-    with results_path.open('r', newline='', encoding='utf-8') as file:
-        columns = next(csv.reader(file))
-
-    with results_path.open('a', newline='', encoding='utf-8') as file:
-        writer = csv.DictWriter(file, fieldnames=columns)
-        writer.writerow(row)
+    # with results_path.open('r', newline='', encoding='utf-8') as file:
+    #     columns = next(csv.reader(file))
+    #
+    # with results_path.open('a', newline='', encoding='utf-8') as file:
+    #     writer = csv.DictWriter(file, fieldnames=columns)
+    #     writer.writerow(row)
 
 if __name__ == '__main__':
     main()
