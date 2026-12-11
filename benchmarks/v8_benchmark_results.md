@@ -12,7 +12,6 @@ This report covers tests S1 through S4 for size-based filtering of ZIM entries d
 | S2 | 1,333.07 | 595.36 | 55.34% |
 | S3 | 90.54 | 32.05 | 64.60% |
 | S4 | 2,295.42 | 1,186.43 | 48.31% |
-| **Total** | **3,776.76** | **1,829.02** | **51.57%** |
 
 ### ZIM Operations
 
