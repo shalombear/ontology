@@ -126,6 +126,7 @@ projects/
     │   ├── v6_benchmark_results.md
     │   ├── v7_benchmark_results.md
     │   ├── v8_benchmark_results.md
+    │   ├── v9_benchmark_results.md
     │   └── benchmark_results.md
     ├── database.py
     ├── runscript.py
