@@ -1,10 +1,8 @@
 import sys
 import re
-import tracemalloc
-import csv
 import json
 from pathlib import Path
-from time import perf_counter, thread_time
+from time import perf_counter
 from urllib.parse import unquote
 from itertools import islice
 from collections import defaultdict
@@ -62,61 +60,10 @@ def normalize_link(href, source_path, source_segments=None):
     return unquote('/'.join(segments)) or None
 
 
-class Benchmark:
-    def __init__(self):
-        self.metrics = {
-            'zim_operations': 0,
-            'cache_hits': 0,
-            'cache_misses': 0,
-            'articles_visited': 0,
-            'edges_processed': 0,
-            'sql_reads': 0,
-            'sql_writes': 0,
-            'zim_time': 0.0,
-            'parse_time': 0.0,
-            'sql_read_time': 0.0,
-            'sql_write_time': 0.0,
-            'sql_transaction_time': 0.0,
-            'link_processing_time': 0.0,
-            'frontier_sizes': {}
-        }
-        tracemalloc.start()
-        self.start = perf_counter()
-        self.lock = Lock()
-        self.active_timers = defaultdict(int)
-        self.timer_starts = {}
-
-    def increment(self, metric, amount=1):
-        with self.lock:
-            self.metrics[metric] += amount
-
-    def start_timer(self, metric):
-        with self.lock:
-            if self.active_timers[metric] == 0:
-                self.timer_starts[metric] = perf_counter()
-            self.active_timers[metric] += 1
-
-    def stop_timer(self, metric, counter=None):
-        with self.lock:
-            self.active_timers[metric] -= 1
-            if self.active_timers[metric] == 0:
-                self.metrics[metric] += perf_counter() - self.timer_starts.pop(metric)
-            if counter is not None:
-                self.metrics[counter] += 1
-
-    def finalize(self, database_path):
-        _, peak = tracemalloc.get_traced_memory()
-        self.metrics['peak_python_mib'] = peak / 1024 ** 2
-        self.metrics['elapsed_seconds'] = perf_counter() - self.start
-        self.metrics['database_bytes'] = database_path.stat().st_size
-        tracemalloc.stop()
-
-
 class ZimReader:
-    def __init__(self, archive_path, benchmark, app_plugs):
+    def __init__(self, archive_path, app_plugs):
         self.zim = Archive(archive_path)
         self.path_cache = {}
-        self.benchmark = benchmark
         self.errors = []
         self.error_lock = Lock()
         self.thread_local = local()
@@ -167,14 +114,11 @@ class ZimReader:
                 raise KeyError(path)
             return resolved_path
 
-        self.benchmark.start_timer('zim_time')
         try:
             entry = self.zim.get_entry_by_path(path)
         except KeyError:
             self.path_cache[path] = None
             raise
-        finally:
-            self.benchmark.stop_timer('zim_time', 'zim_operations')
 
         return self._resolve_entry(entry, seen=seen)
 
@@ -195,33 +139,20 @@ class ZimReader:
         seen.add(original_path)
 
         if entry.is_redirect:
-            self.benchmark.start_timer('zim_time')
-            try:
-                target_entry = entry.get_redirect_entry()
-            finally:
-                self.benchmark.stop_timer('zim_time', 'zim_operations')
-
+            target_entry = entry.get_redirect_entry()
             resolved_path = self._resolve_entry(target_entry, seen=seen)
             self.path_cache[original_path] = resolved_path
             return resolved_path
 
-        self.benchmark.start_timer('zim_time')
-        try:
-            item = entry.get_item()
-            if item.size > 2048:
-                self.path_cache[original_path] = original_path
-                return original_path
-            content = item.content
-        finally:
-            self.benchmark.stop_timer('zim_time', 'zim_operations')
+        item = entry.get_item()
+        if item.size > 2048:
+            self.path_cache[original_path] = original_path
+            return original_path
+        content = item.content
         has_mrm = re.search(rb'http-equiv\s*=', content[:512], re.IGNORECASE) is not None
         if has_mrm:
-            start_parse = thread_time()
-            try:
-                document = lhtml.document_fromstring(bytes(content), parser=self.get_parser())
-                refresh = self.get_meta_refresh_xpath()(document)
-            finally:
-                self.benchmark.increment('parse_time', thread_time() - start_parse)
+            document = lhtml.document_fromstring(bytes(content), parser=self.get_parser())
+            refresh = self.get_meta_refresh_xpath()(document)
 
             if refresh:
                 refresh_content = refresh[0].get('content', '')
@@ -261,7 +192,6 @@ class ZimReader:
         return original_path
 
     def get_children(self, path):
-        self.benchmark.start_timer('zim_time')
         try:
             entry = self.zim.get_entry_by_path(path)
         except KeyError:
@@ -273,39 +203,23 @@ class ZimReader:
                     'error_type': 'missing_article'
                 })
             return set()
-        finally:
-            self.benchmark.stop_timer('zim_time', 'zim_operations')
 
-        self.benchmark.start_timer('zim_time')
-        try:
-            html = bytes(entry.get_item().content)
-        finally:
-            self.benchmark.stop_timer('zim_time', 'zim_operations')
-
-        start_parse = thread_time()
-
-        try:
-            document = lhtml.document_fromstring(html, parser=self.get_parser())
-            matches = self.get_article_container_xpath()(document)
-            article = matches[0] if matches else None
-        finally:
-            self.benchmark.increment('parse_time', thread_time() - start_parse)
+        html = bytes(entry.get_item().content)
+        document = lhtml.document_fromstring(html, parser=self.get_parser())
+        matches = self.get_article_container_xpath()(document)
+        article = matches[0] if matches else None
 
         if article is None:
-            start_parse = thread_time()
 
-            try:
-                if any(link.get('href', '').endswith('download_error_placeholder.css') for link in document.iter('link')):
-                    with self.error_lock:
-                        self.errors.append({
-                            'source_path': path,
-                            'target_path': path,
-                            'href': None,
-                            'error_type': 'unavailable_article'
-                        })
-                    return set()
-            finally:
-                self.benchmark.increment('parse_time', thread_time() - start_parse)
+            if any(link.get('href', '').endswith('download_error_placeholder.css') for link in document.iter('link')):
+                with self.error_lock:
+                    self.errors.append({
+                        'source_path': path,
+                        'target_path': path,
+                        'href': None,
+                        'error_type': 'unavailable_article'
+                    })
+                return set()
 
             print(f'\nExtraction Failed: {path}')
             print(f'MIME type: {entry.get_item().mimetype}')
@@ -315,81 +229,68 @@ class ZimReader:
             print('Body:', *(lhtml.tostring(node, encoding='unicode') for node in document.findall('body')))
             raise RuntimeError(f'Article container missing: {path}')
 
-        start_link = thread_time()
-        try:
-            paths = {}
-            source_segments = path.split('/')[:-1]
-            stack = list(article.iterchildren())
+        paths = {}
+        source_segments = path.split('/')[:-1]
+        stack = list(article.iterchildren())
 
-            while stack:
-                element = stack.pop()
-                if not isinstance(element.tag, str):
-                    continue
+        while stack:
+            element = stack.pop()
+            if not isinstance(element.tag, str):
+                continue
 
-                classes = element.get('class', '').split()
-                if element.tag in excluded_tags or not excluded_classes.isdisjoint(classes):
-                    continue
+            classes = element.get('class', '').split()
+            if element.tag in excluded_tags or not excluded_classes.isdisjoint(classes):
+                continue
 
-                if element.tag == 'a' and 'href' in element.attrib:
-                    href = element.attrib['href']
+            if element.tag == 'a' and 'href' in element.attrib:
+                href = element.attrib['href']
 
-                    if 'external' not in classes:
-                        normalized_path = normalize_link(href, path, source_segments)
-                        if normalized_path is not None and not normalized_path.startswith('_assets_'):
-                            paths.setdefault(normalized_path, href)
+                if 'external' not in classes:
+                    normalized_path = normalize_link(href, path, source_segments)
+                    if normalized_path is not None and not normalized_path.startswith('_assets_'):
+                        paths.setdefault(normalized_path, href)
 
-                stack.extend(element.iterchildren())
+            stack.extend(element.iterchildren())
 
-            resolved_paths = set()
+        resolved_paths = set()
 
-            for child_path in paths:
-                try:
-                    resolved_path = self.resolve_path(child_path)
-                    if not resolved_path.startswith('_assets_'):
-                        resolved_paths.add(resolved_path)
-                except KeyError:
-                    with self.error_lock:
-                        self.errors.append({
-                            'source_path': path,
-                            'target_path': child_path,
-                            'href': paths[child_path],
-                            'error_type': 'missing_path'
-                        })
-                    continue
+        for child_path in paths:
+            try:
+                resolved_path = self.resolve_path(child_path)
+                if not resolved_path.startswith('_assets_'):
+                    resolved_paths.add(resolved_path)
+            except KeyError:
+                with self.error_lock:
+                    self.errors.append({
+                        'source_path': path,
+                        'target_path': child_path,
+                        'href': paths[child_path],
+                        'error_type': 'missing_path'
+                    })
+                continue
 
-            resolved_paths.discard(path)
-        finally:
-            self.benchmark.increment('link_processing_time', thread_time() - start_link)
+        resolved_paths.discard(path)
 
         return resolved_paths
 
 
 class GraphStore:
-    def __init__(self, db_engine, benchmark):
+    def __init__(self, db_engine):
         self.engine = db_engine
-        self.benchmark = benchmark
 
     def initialize_seed(self, seed_entry, max_depth):
-        self.benchmark.start_timer('sql_transaction_time')
         with self.engine.begin() as conn:
-            self.benchmark.start_timer('sql_write_time')
             conn.execute(
                 insert(articles).values(
                     path=seed_entry, scanned=False
                 ).on_conflict_do_nothing(index_elements=['path'])
             )
-            self.benchmark.stop_timer('sql_write_time', 'sql_writes')
-        self.benchmark.stop_timer('sql_transaction_time')
 
-        self.benchmark.start_timer('sql_transaction_time')
         with self.engine.begin() as conn:
-            self.benchmark.start_timer('sql_read_time')
             article_id = conn.execute(
                 articles.select().with_only_columns(articles.c.id).where(articles.c.path == seed_entry)
             ).scalar_one()
-            self.benchmark.stop_timer('sql_read_time', 'sql_reads')
 
-            self.benchmark.start_timer('sql_write_time')
             conn.execute(
                 insert(seeds).values(article_id=article_id, max_depth=max_depth).on_conflict_do_update(
                     index_elements=['article_id'],
@@ -397,15 +298,11 @@ class GraphStore:
                     where=seeds.c.max_depth < max_depth
                 )
             )
-            self.benchmark.stop_timer('sql_write_time', 'sql_writes')
 
-            self.benchmark.start_timer('sql_read_time')
             seed_id = conn.execute(
                 sa.select(seeds.c.id).where(seeds.c.article_id == article_id)
             ).scalar_one()
-            self.benchmark.stop_timer('sql_read_time', 'sql_reads')
 
-            self.benchmark.start_timer('sql_write_time')
             conn.execute(
                 insert(seed_nodes).values(
                     seed_id=seed_id,
@@ -416,8 +313,6 @@ class GraphStore:
                     index_elements=['seed_id', 'article_id']
                 )
             )
-            self.benchmark.stop_timer('sql_write_time', 'sql_writes')
-        self.benchmark.stop_timer('sql_transaction_time')
 
         return seed_id
 
@@ -435,39 +330,32 @@ class GraphStore:
         stored_children = defaultdict(set)
 
         with self.engine.connect() as conn:
-            self.benchmark.start_timer('sql_read_time')
             for parent_id, child_path in conn.execute(query):
                 children = stored_children[parent_id]
                 if child_path is not None and not child_path.startswith('_assets_'):
                     children.add(child_path)
-            self.benchmark.stop_timer('sql_read_time', 'sql_reads')
 
         return dict(stored_children)
 
     def store_children(self, parent_batch, seed_id, depth,
                        article_ids, batch_new_children, errors):
-        self.benchmark.start_timer('sql_transaction_time')
         child_paths = {path for _, children, _ in parent_batch for path in children}
         missing_paths = child_paths - article_ids.keys()
         with self.engine.begin() as conn:
             for batch in batches(sorted(missing_paths), 15000):
-                self.benchmark.start_timer('sql_write_time')
                 conn.exec_driver_sql(
                     'INSERT INTO articles (path, scanned) VALUES (?, ?) '
                     'ON CONFLICT (path) DO NOTHING',
                     [(path, False) for path in batch]
                 )
-                self.benchmark.stop_timer('sql_write_time', 'sql_writes')
 
             batch_child_ids = {path: article_ids[path] for path in child_paths - missing_paths}
             for batch in batches(missing_paths, 30000):
-                self.benchmark.start_timer('sql_read_time')
                 rows = conn.execute(
                     sa.select(articles.c.path, articles.c.id)
                     .where(articles.c.path.in_(batch))
                 )
                 batch_child_ids.update(rows.all())
-                self.benchmark.stop_timer('sql_read_time', 'sql_reads')
 
             edge_rows = (
                 (parent_id, child_id)
@@ -479,27 +367,23 @@ class GraphStore:
                 batch = list(islice(edge_rows, 15000))
                 if not batch:
                     break
-                self.benchmark.start_timer('sql_write_time')
                 conn.exec_driver_sql(
                     'INSERT INTO edges (parent_id, child_id) VALUES (?, ?) '
                     'ON CONFLICT (parent_id, child_id) DO NOTHING',
                     batch
                 )
-                self.benchmark.stop_timer('sql_write_time', 'sql_writes')
 
             seed_node_rows = (
             (seed_id, batch_child_ids[path], depth, False)
                 for path in batch_new_children
             )
             for batch in batches(seed_node_rows, 7500):
-                self.benchmark.start_timer('sql_write_time')
                 conn.exec_driver_sql(
                     'INSERT INTO seed_nodes (seed_id, article_id, depth, expanded) '
                     'VALUES (?, ?, ?, ?) '
                     'ON CONFLICT (seed_id, article_id) DO NOTHING',
                     batch
                 )
-                self.benchmark.stop_timer('sql_write_time', 'sql_writes')
 
             parent_ids = [parent_id for parent_id, _, _ in parent_batch]
             unscanned_parent_ids = [
@@ -508,15 +392,12 @@ class GraphStore:
             ]
 
             if unscanned_parent_ids:
-                self.benchmark.start_timer('sql_write_time')
                 conn.execute(
                     sa.update(articles)
                     .where(articles.c.id.in_(unscanned_parent_ids))
                     .values(scanned=True)
                 )
-                self.benchmark.stop_timer('sql_write_time', 'sql_writes')
 
-            self.benchmark.start_timer('sql_write_time')
             conn.execute(
                 sa.update(seed_nodes)
                 .where(
@@ -525,31 +406,26 @@ class GraphStore:
                 )
                 .values(expanded=True)
             )
-            self.benchmark.stop_timer('sql_write_time', 'sql_writes')
 
             self.store_errors(conn, errors)
 
         article_ids.update((path, batch_child_ids[path]) for path in missing_paths)
-        self.benchmark.stop_timer('sql_transaction_time')
 
     def get_article_ids(self, paths):
         article_ids = {}
 
         with self.engine.connect() as conn:
             for batch in batches(paths, 30000):
-                self.benchmark.start_timer('sql_read_time')
                 rows = conn.execute(
                     sa.select(articles.c.path, articles.c.id)
                     .where(articles.c.path.in_(batch))
                 )
                 article_ids.update(rows.all())
-                self.benchmark.stop_timer('sql_read_time', 'sql_reads')
 
         return article_ids
 
     def store_errors(self, conn, errors):
         if errors:
-            self.benchmark.start_timer('sql_write_time')
             conn.exec_driver_sql(
                 'INSERT INTO crawl_errors (source_path, target_path, href, error_type) '
                 'VALUES (?, ?, ?, ?) '
@@ -561,14 +437,12 @@ class GraphStore:
                     for error in errors
                 ]
             )
-            self.benchmark.stop_timer('sql_write_time', 'sql_writes')
 
 
 class Crawler:
-    def __init__(self, reader, store, benchmark):
+    def __init__(self, reader, store):
         self.reader = reader
         self.store = store
-        self.benchmark = benchmark
         self.max_workers = 8
 
     def crawl(self, seed_entry, seed_id, max_depth):
@@ -580,7 +454,6 @@ class Crawler:
         with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
             while frontier and depth < max_depth:
                 frontier.sort()
-                self.benchmark.metrics['frontier_sizes'][depth] = len(frontier)
                 next_frontier = []
                 parent_batch = []
                 batch_new_children = set()
@@ -605,16 +478,12 @@ class Crawler:
                     }
 
                     for path in path_batch:
-                        self.benchmark.increment('articles_visited')
                         parent_id = article_ids[path]
                         children = stored_children.get(parent_id)
                         cache_hit = children is not None
 
                         if children is None:
-                            self.benchmark.increment('cache_misses')
                             children = extracted_children.pop(path).result()
-                        else:
-                            self.benchmark.increment('cache_hits')
 
                         if parent_batch and (len(parent_batch) >= 1024 or batch_edge_count + len(children) > 120000):
                             self.store.store_children(parent_batch, seed_id, depth + 1,
@@ -625,7 +494,6 @@ class Crawler:
 
                         parent_batch.append((parent_id, children, cache_hit))
                         batch_edge_count += len(children)
-                        self.benchmark.increment('edges_processed', len(children))
                         new_children = children - visited
                         batch_new_children.update(new_children)
 
@@ -642,10 +510,10 @@ class Crawler:
 
 
 def main():
-    benchmark = Benchmark()
+    start = perf_counter()
     app_plugs = projects / 'ontology' / 'app_plugs'
-    reader = ZimReader(zim_path, benchmark, app_plugs)
-    store = GraphStore(engine, benchmark)
+    reader = ZimReader(zim_path, app_plugs)
+    store = GraphStore(engine)
 
     seed = sys.argv[1] if len(sys.argv) > 1 else input('Seed article: ').strip()
     max_depth = int(sys.argv[2] if len(sys.argv) > 2 else input('Maximum depth: ').strip())
@@ -657,26 +525,9 @@ def main():
         seed_entry = reader.resolve_path(seed)
 
     seed_id = store.initialize_seed(seed_entry, max_depth)
-    crawler = Crawler(reader, store, benchmark)
+    crawler = Crawler(reader, store)
     crawler.crawl(seed_entry, seed_id, max_depth)
-
-    benchmark.finalize(db_path)
-    results_path = Path(__file__).resolve().parent / 'benchmarks' / 'results.csv'
-    row = {
-        'version': sys.argv[3] if len(sys.argv) > 3 else '',
-        'test_id': sys.argv[4] if len(sys.argv) > 4 else '',
-        'seed': seed,
-        'depth': max_depth,
-        **benchmark.metrics
-    }
-    row['frontier_sizes'] = json.dumps(row['frontier_sizes'])
-
-    with results_path.open('r', newline='', encoding='utf-8') as file:
-        columns = next(csv.reader(file))
-
-    with results_path.open('a', newline='', encoding='utf-8') as file:
-        writer = csv.DictWriter(file, fieldnames=columns)
-        writer.writerow(row)
+    print('Time:', perf_counter() - start)
 
 if __name__ == '__main__':
     main()
