@@ -554,7 +554,7 @@ class GraphStore:
                 'INSERT INTO crawl_errors (source_path, target_path, href, error_type) '
                 'VALUES (?, ?, ?, ?) '
                 'ON CONFLICT (source_path, target_path, error_type) DO UPDATE '
-                'SET occurences = crawl_errors.occurences + 1 ',
+                'SET occurrences = crawl_errors.occurrences + 1 ',
                 [
                     (error['source_path'], error['target_path'],
                      error['href'], error['error_type'])
