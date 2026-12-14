@@ -93,7 +93,7 @@ Automates the benchmark suite across multiple traversal configurations.
 ### `analyze_benchmarks.ps1`
 
 Analyzes benchmark measurements collected in
-`benchmarks/results.csv`.
+`benchmarks/archive/results.csv`.
 
 1. Read benchmark results across optimization versions.
 2. Match executions by test identifier.
@@ -101,7 +101,7 @@ Analyzes benchmark measurements collected in
 4. Compare each version against its immediate predecessor.
 5. Calculate absolute measurements and percentage changes.
 6. Report missing test results and reject duplicate records.
-7. Generate `benchmarks/benchmark_results.md`.
+7. Generate `benchmarks/archive/benchmark_results.md`.
 
 ## Project Structure
 
@@ -138,7 +138,7 @@ projects/
 
 The Wikipedia ZIM archive and SQLite database reside outside the Git repository and are not version-controlled.
 
-Benchmark findings and optimization decisions are documented in version-specific reports under `benchmarks/`. The analyzer generates `benchmarks/benchmark_results.md` from the recorded measurements.
+Benchmark findings and optimization decisions are documented in version-specific reports under `benchmarks/`. The analyzer generates `benchmarks/archive/benchmark_results.md` from the recorded measurements.
 
 ## Requirements
 
