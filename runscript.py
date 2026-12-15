@@ -2,7 +2,6 @@ import sys
 import re
 import json
 from pathlib import Path
-from time import perf_counter
 from urllib.parse import unquote
 from itertools import islice
 from collections import defaultdict
@@ -14,7 +13,7 @@ import sqlalchemy as sa
 from libzim.reader import Archive
 from sqlalchemy.dialects.sqlite import insert
 
-from database import engine, articles, edges, seeds, seed_nodes, db_path, crawl_errors
+from database import engine, articles, edges, seeds, seed_nodes
 
 projects = Path(__file__).resolve().parent.parent
 zim_path = projects / 'data' / 'wiki' / 'wikipedia_en_all_nopic_2026-06.zim'
@@ -450,9 +449,12 @@ class Crawler:
         frontier = [seed_entry]
         visited = {seed_entry}
         article_ids = {}
+        frontier_sizes = {1: 1}
+        articles_extracted = 0
 
         with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
             while frontier and depth < max_depth:
+                frontier_sizes[depth + 1] = 0
                 frontier.sort()
                 next_frontier = []
                 parent_batch = []
@@ -471,6 +473,7 @@ class Crawler:
                         path for path in path_batch
                         if article_ids[path] not in stored_children
                     ]
+                    articles_extracted += len(unscanned_paths)
 
                     extracted_children = {
                         path: executor.submit(self.reader.get_children, path)
@@ -495,6 +498,7 @@ class Crawler:
                         parent_batch.append((parent_id, children, cache_hit))
                         batch_edge_count += len(children)
                         new_children = children - visited
+                        frontier_sizes[depth + 1] += len(new_children)
                         batch_new_children.update(new_children)
 
                         if depth + 1 < max_depth:
@@ -508,9 +512,13 @@ class Crawler:
                 frontier = next_frontier
                 depth += 1
 
+        return {
+            'frontier_sizes': frontier_sizes,
+            'article_extraction_attempts': articles_extracted
+        }
+
 
 def main():
-    start = perf_counter()
     app_plugs = projects / 'ontology' / 'app_plugs'
     reader = ZimReader(zim_path, app_plugs)
     store = GraphStore(engine)
@@ -526,8 +534,10 @@ def main():
 
     seed_id = store.initialize_seed(seed_entry, max_depth)
     crawler = Crawler(reader, store)
-    crawler.crawl(seed_entry, seed_id, max_depth)
-    print('Time:', perf_counter() - start)
+    metrics = crawler.crawl(seed_entry, seed_id, max_depth)
+    print('Metrics:', json.dumps(metrics))
+
+
 
 if __name__ == '__main__':
     main()

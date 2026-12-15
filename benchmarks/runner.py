@@ -1,6 +1,7 @@
 import sys
 import shutil
 import subprocess
+import json
 from pathlib import Path
 from time import perf_counter
 from contextlib import closing
@@ -31,21 +32,32 @@ def run_crawl(seed, depth):
 
     process = subprocess.Popen(
         [sys.executable, str(ROOT / 'runscript.py'), seed, str(depth)],
-        cwd=ROOT
+        cwd=ROOT,
+        stdout=subprocess.PIPE,
+        text=True
     )
 
     handle = open_process(process.pid)
 
     try:
-        returncode = process.wait()
+        stdout, _ = process.communicate()
+        returncode = process.returncode
         elapsed = perf_counter() - start
 
         if returncode != 0:
-            raise subprocess.CalledProcessError(returncode, process.args)
+            raise subprocess.CalledProcessError(returncode, process.args, output=stdout)
+
+        for line in stdout.splitlines():
+            if line.startswith('Metrics:'):
+                internal_metrics = json.loads(line.split(':', 1)[1])
+                break
+        else:
+            raise RuntimeError('Metrics missing from crawler output')
 
         return {
             'elapsed_seconds': elapsed,
-            **get_process_metrics(handle)
+            **get_process_metrics(handle),
+            **internal_metrics
         }
     finally:
         close_process(handle)
@@ -79,5 +91,6 @@ def run_workload(seed, depth):
         'articles_added': final['articles'] - baseline['articles'],
         'edges_added': final['edges'] - baseline['edges'],
     })
+    print('Metrics:', json.dumps(metrics))
 
     return metrics
