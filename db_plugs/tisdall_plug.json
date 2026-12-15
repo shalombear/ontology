@@ -1,10 +1,10 @@
 {
-    "parent_path": "Simon_Tisdall",
-    "links": [
-        "The_Guardian",
-        "The_Observer",
-        "Journalism",
-        "Editing",
-        "Foreign_policy"
-    ]
+  "parent_path": "Simon_Tisdall",
+  "links": [
+    "Editing",
+    "Foreign_policy",
+    "Journalism",
+    "The_Guardian",
+    "The_Observer"
+  ]
 }

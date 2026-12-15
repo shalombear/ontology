@@ -1,23 +1,23 @@
 {
-    "parent_path": "Eduard_Grigorev",
-    "links": [
-        "Vilyuysk",
-        "Siberia",
-        "Russia",
-        "Poland",
-        "Teresin,_Sochaczew_County",
-        "Wrestling",
-        "Freestyle_wrestling",
-        "European_Wrestling_Championships",
-        "2021_European_Wrestling_Championships",
-        "2022_European_Wrestling_Championships",
-        "World_Wrestling_Championships",
-        "2021_World_Wrestling_Championships",
-        "2022_World_Wrestling_Championships",
-        "Wrestling_World_Cup",
-        "2020_Individual_Wrestling_World_Cup",
-        "FISU_World_University_Championships",
-        "Bulgaria",
-        "Georgi_Vangelov"
-    ]
+  "parent_path": "Eduard_Grigorev",
+  "links": [
+    "2020_Individual_Wrestling_World_Cup",
+    "2021_European_Wrestling_Championships",
+    "2021_World_Wrestling_Championships",
+    "2022_European_Wrestling_Championships",
+    "2022_World_Wrestling_Championships",
+    "Bulgaria",
+    "European_Wrestling_Championships",
+    "FISU_World_University_Championships",
+    "Freestyle_wrestling",
+    "Georgi_Vangelov",
+    "Poland",
+    "Russia",
+    "Siberia",
+    "Teresin,_Sochaczew_County",
+    "Vilyuysk",
+    "World_Wrestling_Championships",
+    "Wrestling",
+    "Wrestling_World_Cup"
+  ]
 }

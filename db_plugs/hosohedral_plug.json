@@ -1,20 +1,18 @@
 {
   "parent_path": "Order-4_square_hosohedral_honeycomb",
   "links": [
-    "Coxeter-Dynkin_diagram",
-    "Coxeter_diagram",
+    "Convex_uniform_honeycomb",
+    "Coxeter–Dynkin_diagram",
     "Cube",
     "Digon",
     "Geometry",
     "Honeycomb_(geometry)",
     "Hosohedron",
     "Hyperbolic_space",
-    "ISBN_(identifier)",
-    "LCCN_(identifier)",
+    "ISBN",
+    "Library_of_Congress_Control_Number",
     "List_of_regular_polytopes",
     "Octahedron",
-    "Order-4-4_apeirogonal_honeycomb",
-    "Order-4-4_hexagonal_honeycomb",
     "Order-4-4_pentagonal_honeycomb",
     "Order-4_apeirogonal_tiling",
     "Order-4_hexagonal_tiling",
@@ -26,13 +24,11 @@
     "Schläfli_symbol",
     "Semiregular_polytope",
     "Square",
-    "Square_hosohedron",
     "Square_pyramid",
     "Square_tiling",
     "Stereographic_projection",
     "Tessellation",
     "Tetrahedron",
-    "Thorold_Gosset",
-    "Uniform_convex_honeycomb"
+    "Thorold_Gosset"
   ]
 }
