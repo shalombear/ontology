@@ -1,0 +1,10 @@
+{
+    "version": 1,
+    "project": "ontology",
+    "repo": ".",
+    "benchmark_dir": "benchmarks",
+    "env_dir": ".asv/env",
+    "results_dir": ".asv/results",
+    "html_dir": ".asv/html",
+    "environment_type": "existing"
+}
