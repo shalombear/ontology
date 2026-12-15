@@ -4,7 +4,7 @@
     "repo": ".",
     "benchmark_dir": "benchmarks",
     "env_dir": ".asv/env",
-    "results_dir": ".asv/results",
+    "results_dir": "benchmarks/results",
     "html_dir": ".asv/html",
     "environment_type": "existing"
 }

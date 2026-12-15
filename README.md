@@ -10,50 +10,46 @@ Starting from a specified Wikipedia article, the crawler traverses internal link
 
 The architecture supports multiple independent seed articles, configurable traversal depths, and reuse of previously extracted article relationships.
 
-Implemented optimizations include path-resolution caching, direct HTML parsing with `lxml`, single-pass link extraction that skips excluded HTML subtrees, batched and sorted database insertions, reusable UPSERT statements, elimination of redundant writes, `WITHOUT ROWID` tables for composite primary keys, and SQLite page-cache and page-size tuning.
-## Features
-
-- Offline Wikipedia article extraction from ZIM archives.
-- Breadth-first traversal with configurable seed article and depth.
-- Internal hyperlink extraction and deduplication, with filtering of navigational elements, references, and other non-content HTML.
-- Wikipedia redirect resolution, including HTML meta-refresh redirects.
-- Persistent article and directed-edge storage in SQLite.
-- Support for overlapping seed graphs with independent discovery-depth and expansion tracking.
-- Reuse of previously extracted article relationships.
-- Persistent logging of unresolved article paths and unavailable ZIM articles, with deduplication and occurrence counting.
- 
 ## Benchmarking
 
-- Performance instrumentation for ZIM operations, HTML parsing, link processing, and database operations.
-- Tracking of traversal counts, database cache usage, execution time, peak Python memory allocation, and database size.
-- Automated benchmark execution with controlled database resets.
-- CSV recording of benchmark measurements, test identifiers, and optimization versions.
-- Automated cross-version analysis comparing each version with both the original baseline and its immediate predecessor.
+The project is transitioning to Airspeed Velocity (ASV) for reproducible
+performance benchmarking across Git revisions.
+
+The benchmarking subsystem measures:
+
+- Elapsed execution time.
+- User and system CPU time.
+- Peak process working-set memory.
+- Database size.
+- Net article and edge counts.
+
+Each workload begins with a freshly initialized database.
+
+Historical benchmark results and optimization reports for v0 through v10
+are preserved under `benchmarks/archive/`.
 
 ## Architecture
 
-The project consists of two Python modules, a Windows batch script, and a PowerShell benchmark analyzer:
+The project consists of two core Python modules and a separate benchmarking subsystem.
 
 ### `runscript.py`
 
-Implements the crawling workflow through four classes:
+Implements the crawling workflow through three classes:
 
-- `Benchmark`: Collects, aggregates, and records performance measurements.
 - `ZimReader`: Manages ZIM archive access, application plugs, path resolution, redirect detection, and HTML link extraction.
-- `GraphStore`: Manages database queries, article identifiers, graph persistence, traversal state, and transaction batching.
-- `Crawler`: Coordinates breadth-first traversal and article expansion.
+- `GraphStore`: Manages database queries, graph persistence, traversal state, and transaction batching.
+- `Crawler`: Coordinates breadth-first traversal and concurrent article extraction.
 
 The crawling workflow proceeds as follows:
 
-1. Open the Wikipedia ZIM archive and initialize the path-resolution cache with application plugs.
-2. Accept a seed article, maximum traversal depth, and optional benchmark version and test identifier.
+1. Open the Wikipedia ZIM archive and initialize the path-resolution cache.
+2. Accept a seed article and maximum traversal depth.
 3. Resolve the seed article and initialize its traversal state.
-4. Traverse articles breadth-first, retrieving stored relationships and article identifiers in batches.
-5. For unscanned articles, parse the HTML with `lxml`, locate the article container with XPath, and collect internal links in a single traversal that skips excluded HTML subtrees.
-6. Resolve link destinations using cached paths, native ZIM redirects, and size-based meta-refresh detection.
-7. Persist newly extracted article relationships in batches and update discovery depth and expansion status for the current seed.
-8. Buffer unresolved article paths and unavailable article records during extraction, and persist them within existing database batch transactions.
-9. Collect performance metrics throughout execution and append the benchmark measurements to the results CSV upon completion.
+4. Traverse articles breadth-first, reusing previously stored relationships where available.
+5. Concurrently extract internal links from unscanned articles.
+6. Normalize link destinations and resolve redirects.
+7. Persist article relationships and update traversal state.
+8. Record unresolved paths and unavailable articles in the database.
 
 ### `database.py`
 
@@ -73,35 +69,14 @@ Article relationships are stored globally, while traversal depth and expansion s
 
 This design permits overlapping crawls without unnecessarily repeating previously completed article extraction.
 
-The module also loads database plugs at initialization, inserting article paths and predefined relationships to compensate for missing or incorrect ZIM content.
+The module provides a mechanism for loading predefined article relationships at database initialization to compensate for missing or incorrect ZIM content.
 
-The `edges` and `seed_nodes` tables use SQLite's `WITHOUT ROWID` storage architecture to reduce redundant index maintenance and database size.
+### Benchmarking subsystem
 
-SQLite is configured with a 4 GiB page cache and a 16 KiB database page size to accommodate larger traversal workloads.
-
-### `runtest.bat`
-
-Automates the benchmark suite across multiple traversal configurations.
-
-1. Accept an optimization version identifier or retrieve the current Git commit hash.
-2. Run the configured benchmark cases.
-3. Reset the SQLite database between independent test cases.
-4. Preserve database state between consecutive crawls within paired tests.
-5. Pass the version and test identifier to `runscript.py`.
-6. Stop execution if a test fails.
-
-### `analyze_benchmarks.ps1`
-
-Analyzes benchmark measurements collected in
-`benchmarks/archive/results.csv`.
-
-1. Read benchmark results across optimization versions.
-2. Match executions by test identifier.
-3. Compare each version against the v0 baseline.
-4. Compare each version against its immediate predecessor.
-5. Calculate absolute measurements and percentage changes.
-6. Report missing test results and reject duplicate records.
-7. Generate `benchmarks/archive/benchmark_results.md`.
+- `asv.conf.json`: Configures Airspeed Velocity (ASV).
+- `benchmarks/workloads.py`: Defines benchmark seeds and traversal depths.
+- `benchmarks/runner.py`: Manages database initialization, crawler execution, and external performance measurement.
+- `benchmarks/process_metrics.py`: Retrieves CPU time and peak memory usage through native Windows APIs.
 
 ## Project Structure
 
@@ -114,31 +89,36 @@ projects/
 │       └── wikipull.db
 └── ontology/
     ├── .gitignore
-    ├── analyze_benchmarks.ps1
-    ├── benchmarks/
-    │   ├── results.csv
-    │   ├── v0_benchmark_results.md
-    │   ├── v1_benchmark_results.md 
-    │   ├── v2_benchmark_results.md
-    │   ├── v3_benchmark_results.md  
-    │   ├── v4_benchmark_results.md
-    │   ├── v5_benchmark_results.md
-    │   ├── v6_benchmark_results.md
-    │   ├── v7_benchmark_results.md
-    │   ├── v8_benchmark_results.md
-    │   ├── v9_benchmark_results.md
-    │   └── benchmark_results.md
-    ├── database.py
-    ├── runscript.py
-    ├── runtest.bat
+    ├── asv.conf.json
     ├── app_plugs/
     ├── db_plugs/
+    ├── benchmarks/
+    │   ├── __init__.py
+    │   ├── process_metrics.py
+    │   ├── runner.py
+    │   ├── workloads.py
+    │   └── archive/
+    │       └── v0-v10/
+    │           ├── results.csv
+    │           ├── v0_benchmark_results.md
+    │           ├── v1_benchmark_results.md
+    │           ├── v2_benchmark_results.md
+    │           ├── v3_benchmark_results.md
+    │           ├── v4_benchmark_results.md
+    │           ├── v5_benchmark_results.md
+    │           ├── v6_benchmark_results.md
+    │           ├── v7_benchmark_results.md
+    │           ├── v8_benchmark_results.md
+    │           ├── v9_benchmark_results.md
+    │           └── benchmark_results.md
+    ├── database.py
+    ├── runscript.py
     └── README.md
 ```
 
 The Wikipedia ZIM archive and SQLite database reside outside the Git repository and are not version-controlled.
 
-Benchmark findings and optimization decisions are documented in version-specific reports under `benchmarks/`. The analyzer generates `benchmarks/archive/benchmark_results.md` from the recorded measurements.
+Historical benchmark measurements and optimization reports are preserved in `benchmarks/archive/v0-v10/`.
 
 ## Requirements
 
@@ -147,29 +127,34 @@ Benchmark findings and optimization decisions are documented in version-specific
 - libzim 4.1.0
 - lxml 6.2.1
 
+### Benchmarking
+
+- Airspeed Velocity (ASV) 0.6.6
+
+The benchmarking subsystem currently requires Windows for native process performance measurement.
+
 ## Current Status
 
-Core extraction, traversal, persistence, error logging, performance instrumentation, automated benchmark execution, and comparative benchmark analysis have been implemented.
+Core extraction, traversal, persistence, and error logging have been implemented.
 
-Comparative benchmarking for S1 through S4 is complete through v9. Cold-crawl database optimization is provisionally complete, with subsequent optimization efforts focused on ZIM access and link processing.
+Comparative benchmarking through v10 is complete. Initial cold-crawl tests at depth 5 have been completed, and evaluation at depth 6 is underway.
 
-The project remains under active development and is not considered production-ready.
+A new ASV-based benchmarking subsystem is under development.
 
 ## Current Limitations
 
 - Functional correctness has not been comprehensively validated.
-- Repeated benchmark measurements are needed to establish statistical significance.
-- Error logging has been implemented, but error classification and automated recovery require further development.
-- ZIM access and link processing remain the dominant performance bottlenecks.
-- Scalability at greater traversal depths remains to be established.
+- Automated recovery from ZIM content errors remains limited.
+- Benchmark measurements have not been repeated to assess variability.
+- Scalability at greater traversal depths requires further evaluation.
 - Performance across overlapping seed graphs and previously populated databases requires further evaluation.
 
 ## Development Roadmap
 
-1. Optimize ZIM access, path resolution, and link processing.
+1. Complete and validate the ASV benchmarking subsystem.
 2. Establish reproducible functional tests.
-3. Improve error classification and recovery.
-4. Evaluate scalability at greater traversal depths.
-5. Optimize warm crawls and reuse of previously extracted article relationships.
-6. Repeat benchmark measurements to assess variability and validate performance improvements.
-7. Investigate alternative graph storage and query architectures where justified by benchmark results.
+3. Evaluate scalability at greater traversal depths.
+4. Improve error classification and recovery.
+5. Evaluate and optimize warm crawls and overlapping seed graphs.
+6. Assess benchmark variability and identify remaining performance bottlenecks.
+7. Investigate alternative graph storage and query architectures where justified.
