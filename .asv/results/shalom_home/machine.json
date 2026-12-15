@@ -1,9 +1,0 @@
-{
-    "arch": "AMD64",
-    "cpu": "Intel(R) Core(TM) Ultra 9 275HX",
-    "machine": "shalom_home",
-    "num_cpu": "24",
-    "os": "Windows 11",
-    "ram": "32GB",
-    "version": 1
-}
