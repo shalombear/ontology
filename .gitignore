@@ -7,3 +7,6 @@ __pycache__/
 
 .asv/env/
 .asv/html/
+
+benchmarks/results/benchmarks.json
+benchmarks/results/ROG/
