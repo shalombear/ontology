@@ -246,7 +246,7 @@ class ZimReader:
 
                 if 'external' not in classes:
                     normalized_path = normalize_link(href, path, source_segments)
-                    if normalized_path is not None and not normalized_path.startswith('_assets_'):
+                    if normalized_path is not None and not normalized_path.startswith(('_assets_', 'Portal:')):
                         paths.setdefault(normalized_path, href)
 
             stack.extend(element.iterchildren())
@@ -256,7 +256,7 @@ class ZimReader:
         for child_path in paths:
             try:
                 resolved_path = self.resolve_path(child_path)
-                if not resolved_path.startswith('_assets_'):
+                if not resolved_path.startswith(('_assets_', 'Portal:')):
                     resolved_paths.add(resolved_path)
             except KeyError:
                 with self.error_lock:
@@ -331,7 +331,7 @@ class GraphStore:
         with self.engine.connect() as conn:
             for parent_id, child_path in conn.execute(query):
                 children = stored_children[parent_id]
-                if child_path is not None and not child_path.startswith('_assets_'):
+                if child_path is not None and not child_path.startswith(('_assets_', 'Portal:')):
                     children.add(child_path)
 
         return dict(stored_children)
