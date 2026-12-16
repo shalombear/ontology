@@ -453,6 +453,26 @@ class Crawler:
         articles_extracted = 0
 
         with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
+            submit_extraction = lambda paths: {
+                path: executor.submit(self.reader.get_children, path)
+                for path in paths
+            }
+
+            def prepare_batch(path_batch):
+                parent_ids  = [article_ids[path] for path in path_batch]
+                stored_children = self.store.get_stored_children(parent_ids)
+
+                unscanned_paths = [
+                    path for path in path_batch
+                    if article_ids[path] not in stored_children
+                ]
+
+                return (
+                    stored_children,
+                    submit_extraction(unscanned_paths),
+                    len(unscanned_paths)
+                )
+
             while frontier and depth < max_depth:
                 frontier_sizes[depth + 1] = 0
                 frontier.sort()
@@ -465,20 +485,16 @@ class Crawler:
                 if uncached:
                     article_ids.update(self.store.get_article_ids(uncached))
 
-                for path_batch in batches(frontier, 256):
-                    parent_ids = [article_ids[path] for path in path_batch]
-                    stored_children = self.store.get_stored_children(parent_ids)
+                path_batches = iter(batches(frontier, 256))
+                path_batch = next(path_batches, None)
+                stored_children, extracted_children, count = prepare_batch(path_batch)
 
-                    unscanned_paths = [
-                        path for path in path_batch
-                        if article_ids[path] not in stored_children
-                    ]
-                    articles_extracted += len(unscanned_paths)
+                while path_batch is not None:
+                    articles_extracted += count
 
-                    extracted_children = {
-                        path: executor.submit(self.reader.get_children, path)
-                        for path in unscanned_paths
-                    }
+                next_batch = next(path_batches, None)
+                if next_batch is not None:
+                    next_prepared = prepare_batch(next_batch)
 
                     for path in path_batch:
                         parent_id = article_ids[path]
@@ -505,6 +521,9 @@ class Crawler:
                             next_frontier.extend(new_children)
 
                         visited.update(new_children)
+                    path_batch = next_batch
+                    if path_batch is not None:
+                        stored_children, extracted_children, count = next_prepared
 
                 if parent_batch:
                     self.store.store_children(parent_batch, seed_id, depth + 1,
