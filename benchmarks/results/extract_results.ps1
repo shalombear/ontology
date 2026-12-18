@@ -49,7 +49,7 @@ foreach ($record in $records) {
         $record.results.PSObject.Properties |
             Where-Object {
                 $_.Name -match '^bench_crawl\.track_[a-z0-9_]+$' -and
-                $_.Value[1].Count -eq 2
+                $_.Value[1].Count -eq 0
             }
     )
 
@@ -57,10 +57,7 @@ foreach ($record in $records) {
         continue
     }
 
-    $seeds = @($metrics[0].Value[1][0])
-    $depths = @($metrics[0].Value[1][1])
-
-    $headers = @("Seed", "Depth")
+    $headers = @()
 
     foreach ($metric in $metrics) {
         $headers += $metric.Name -replace '^bench_crawl\.track_', ''
@@ -76,28 +73,15 @@ foreach ($record in $records) {
         ("|---|" + ("---:|" * ($headers.Count - 1)))
     )
 
-    $i = 0
+    $values = @()
 
-    foreach ($seed in $seeds) {
-        foreach ($depth in $depths) {
-            $row = @($seed.Trim("'"), $depth)
-
-            foreach ($metric in $metrics) {
-                $value = $metric.Value[0][$i]
-
-                if ($null -eq $value) {
-                    $row += "N/A"
-                } elseif ($value -is [double]) {
-                    $row += "{0:F3}" -f $value
-                } else {
-                    $row += $value
-                }
-            }
-
-            $lines += "| " + ($row -join " | ") + " |"
-            $i++
-        }
+    foreach ($metric in $metrics) {
+        $values += $metric.Value[0][0]
     }
+
+    $lines += ("| " + ($values -join " | ") + " |")
+
+
 
     Add-Content -LiteralPath $output -Value $lines -Encoding UTF8
 

@@ -1,19 +1,17 @@
-import sys
 import re
 import json
+from time import perf_counter
 from pathlib import Path
 from urllib.parse import unquote
 from itertools import islice
-from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock, local
 
 from lxml import etree, html as lhtml
 import sqlalchemy as sa
 from libzim.reader import Archive
-from sqlalchemy.dialects.sqlite import insert
 
-from database import engine, articles, edges, seeds, seed_nodes
+from database import engine, articles
 
 projects = Path(__file__).resolve().parent.parent
 zim_path = projects / 'data' / 'wiki' / 'wikipedia_en_all_nopic_2026-06.zim'
@@ -60,17 +58,22 @@ def normalize_link(href, source_path, source_segments=None):
 
 
 class ZimReader:
-    def __init__(self, archive_path, app_plugs):
+    def __init__(self, archive_path, app_plugs, db_plugs):
         self.zim = Archive(archive_path)
         self.path_cache = {}
         self.errors = []
         self.error_lock = Lock()
         self.thread_local = local()
+        self.plugged_paths = set()
 
         for plug_path in app_plugs.glob('*_plug.json'):
             plug = json.loads(plug_path.read_text(encoding='utf-8'))
             for alias in plug['aliases']:
                 self.path_cache[alias] = plug['destination_path']
+
+        for plug_path in db_plugs.glob('*_plug.json'):
+            plug = json.loads(plug_path.read_text(encoding='utf-8'))
+            self.plugged_paths.add(plug['parent_path'])
 
     def get_parser(self):
         if not hasattr(self.thread_local, 'parser'):
@@ -190,18 +193,21 @@ class ZimReader:
         self.path_cache[original_path] = original_path
         return original_path
 
-    def get_children(self, path):
+    def get_children(self, entry):
+        path = entry.path
+
         try:
-            entry = self.zim.get_entry_by_path(path)
+            if self._resolve_entry(entry) != path:
+                return None
         except KeyError:
             with self.error_lock:
                 self.errors.append({
                     'source_path': path,
                     'target_path': path,
                     'href': None,
-                    'error_type': 'missing_article'
+                    'error_type': 'unresolved_entry'
                 })
-            return set()
+            return None
 
         html = bytes(entry.get_item().content)
         document = lhtml.document_fromstring(html, parser=self.get_parser())
@@ -277,90 +283,35 @@ class GraphStore:
     def __init__(self, db_engine):
         self.engine = db_engine
 
-    def initialize_seed(self, seed_entry, max_depth):
-        with self.engine.begin() as conn:
-            conn.execute(
-                insert(articles).values(
-                    path=seed_entry, scanned=False
-                ).on_conflict_do_nothing(index_elements=['path'])
-            )
-
-        with self.engine.begin() as conn:
-            article_id = conn.execute(
-                articles.select().with_only_columns(articles.c.id).where(articles.c.path == seed_entry)
-            ).scalar_one()
-
-            conn.execute(
-                insert(seeds).values(article_id=article_id, max_depth=max_depth).on_conflict_do_update(
-                    index_elements=['article_id'],
-                    set_={'max_depth': max_depth},
-                    where=seeds.c.max_depth < max_depth
-                )
-            )
-
-            seed_id = conn.execute(
-                sa.select(seeds.c.id).where(seeds.c.article_id == article_id)
-            ).scalar_one()
-
-            conn.execute(
-                insert(seed_nodes).values(
-                    seed_id=seed_id,
-                    article_id=article_id,
-                    depth=1,
-                    expanded=False
-                ).on_conflict_do_nothing(
-                    index_elements=['seed_id', 'article_id']
-                )
-            )
-
-        return seed_id
-
-    def get_stored_children(self, parent_ids):
-        child_articles = articles.alias('child_articles')
-        query = (
-            sa.select(articles.c.id, child_articles.c.path)
-            .select_from(
-                articles
-                .outerjoin(edges, edges.c.parent_id == articles.c.id)
-                .outerjoin(child_articles, child_articles.c.id == edges.c.child_id)
-            )
-            .where(articles.c.id.in_(parent_ids), articles.c.scanned.is_(True))
-        )
-        stored_children = defaultdict(set)
-
-        with self.engine.connect() as conn:
-            for parent_id, child_path in conn.execute(query):
-                children = stored_children[parent_id]
-                if child_path is not None and not child_path.startswith(('_assets_', 'Portal:')):
-                    children.add(child_path)
-
-        return dict(stored_children)
-
-    def store_children(self, parent_batch, seed_id, depth,
-                       article_ids, batch_new_children, errors):
-        child_paths = {path for _, children, _ in parent_batch for path in children}
-        missing_paths = child_paths - article_ids.keys()
+    def store_children(self, parent_batch, article_ids, errors):
+        child_paths = {path for _, children, in parent_batch for path in children}
+        parent_paths = {path for path, _ in parent_batch}
+        missing_paths = (parent_paths | child_paths) - article_ids.keys()
         with self.engine.begin() as conn:
             for batch in batches(sorted(missing_paths), 15000):
                 conn.exec_driver_sql(
-                    'INSERT INTO articles (path, scanned) VALUES (?, ?) '
+                    'INSERT INTO articles (path) VALUES (?) '
                     'ON CONFLICT (path) DO NOTHING',
-                    [(path, False) for path in batch]
+                    [(path,) for path in batch]
                 )
 
-            batch_child_ids = {path: article_ids[path] for path in child_paths - missing_paths}
+            batch_article_ids = {
+                path: article_ids[path]
+                for path in (parent_paths | child_paths) - missing_paths
+            }
             for batch in batches(missing_paths, 30000):
                 rows = conn.execute(
                     sa.select(articles.c.path, articles.c.id)
                     .where(articles.c.path.in_(batch))
                 )
-                batch_child_ids.update(rows.all())
+                batch_article_ids.update(rows.all())
 
             edge_rows = (
-                (parent_id, child_id)
-                for parent_id, children, cache_hit in sorted(parent_batch, key=lambda row: row[0])
-                if not cache_hit
-                for child_id in sorted(batch_child_ids[path] for path in children)
+                (batch_article_ids[parent_path], child_id)
+                for parent_path, children in sorted(
+                parent_batch, key=lambda row: batch_article_ids[row[0]]
+            )
+                for child_id in sorted(batch_article_ids[path] for path in children)
             )
             while True:
                 batch = list(islice(edge_rows, 15000))
@@ -372,56 +323,9 @@ class GraphStore:
                     batch
                 )
 
-            seed_node_rows = (
-            (seed_id, batch_child_ids[path], depth, False)
-                for path in batch_new_children
-            )
-            for batch in batches(seed_node_rows, 7500):
-                conn.exec_driver_sql(
-                    'INSERT INTO seed_nodes (seed_id, article_id, depth, expanded) '
-                    'VALUES (?, ?, ?, ?) '
-                    'ON CONFLICT (seed_id, article_id) DO NOTHING',
-                    batch
-                )
-
-            parent_ids = [parent_id for parent_id, _, _ in parent_batch]
-            unscanned_parent_ids = [
-                parent_id for parent_id, _, cache_hit in parent_batch
-                if not cache_hit
-            ]
-
-            if unscanned_parent_ids:
-                conn.execute(
-                    sa.update(articles)
-                    .where(articles.c.id.in_(unscanned_parent_ids))
-                    .values(scanned=True)
-                )
-
-            conn.execute(
-                sa.update(seed_nodes)
-                .where(
-                    seed_nodes.c.seed_id == seed_id,
-                    seed_nodes.c.article_id.in_(parent_ids)
-                )
-                .values(expanded=True)
-            )
-
             self.store_errors(conn, errors)
 
-        article_ids.update((path, batch_child_ids[path]) for path in missing_paths)
-
-    def get_article_ids(self, paths):
-        article_ids = {}
-
-        with self.engine.connect() as conn:
-            for batch in batches(paths, 30000):
-                rows = conn.execute(
-                    sa.select(articles.c.path, articles.c.id)
-                    .where(articles.c.path.in_(batch))
-                )
-                article_ids.update(rows.all())
-
-        return article_ids
+        article_ids.update((path, batch_article_ids[path]) for path in missing_paths)
 
     def store_errors(self, conn, errors):
         if errors:
@@ -438,124 +342,100 @@ class GraphStore:
             )
 
 
-class Crawler:
+class ArchiveScanner:
     def __init__(self, reader, store):
         self.reader = reader
         self.store = store
         self.max_workers = 8
 
-    def crawl(self, seed_entry, seed_id, max_depth):
-        depth = 1
-        frontier = [seed_entry]
-        visited = {seed_entry}
+    def scan(self):
         article_ids = {}
-        frontier_sizes = {1: 1}
         articles_extracted = 0
+        edges_extracted = 0
+        scan_start = perf_counter()
+        parent_batch = []
+        batch_edge_count = 0
+        db_write_time = 0.0
+        extraction_wait_time = 0.0
 
         with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
-            submit_extraction = lambda paths: {
-                path: executor.submit(self.reader.get_children, path)
-                for path in paths
+            entries = self.reader.zim.iter_efficient()
+            entries = (
+                entry for entry in entries
+                if not entry.is_redirect
+                and not entry.path.startswith(('_assets_', 'Portal:'))
+            and entry.path not in self.reader.plugged_paths
+                and entry.get_item().mimetype == 'text/html'
+            )
+            entry_batches = iter(batches(entries, 256))
+            submit_extraction = lambda entries: {
+                entry.path: executor.submit(self.reader.get_children, entry)
+                for entry in entries
             }
+            entry_batch = next(entry_batches, None)
+            if entry_batch is not None:
+                extracted_children = submit_extraction(entry_batch)
 
-            def prepare_batch(path_batch):
-                parent_ids  = [article_ids[path] for path in path_batch]
-                stored_children = self.store.get_stored_children(parent_ids)
-
-                unscanned_paths = [
-                    path for path in path_batch
-                    if article_ids[path] not in stored_children
-                ]
-
-                return (
-                    stored_children,
-                    submit_extraction(unscanned_paths),
-                    len(unscanned_paths)
-                )
-
-            while frontier and depth < max_depth:
-                frontier_sizes[depth + 1] = 0
-                frontier.sort()
-                next_frontier = []
-                parent_batch = []
-                batch_new_children = set()
-                batch_edge_count = 0
-                uncached = {path for path in frontier if path not in article_ids}
-
-                if uncached:
-                    article_ids.update(self.store.get_article_ids(uncached))
-
-                path_batches = iter(batches(frontier, 256))
-                path_batch = next(path_batches, None)
-                stored_children, extracted_children, count = prepare_batch(path_batch)
-
-                while path_batch is not None:
-                    articles_extracted += count
-
-                next_batch = next(path_batches, None)
+            while entry_batch is not None:
+                next_batch = next(entry_batches, None)
                 if next_batch is not None:
-                    next_prepared = prepare_batch(next_batch)
+                    next_extracted = submit_extraction(next_batch)
 
-                    for path in path_batch:
-                        parent_id = article_ids[path]
-                        children = stored_children.get(parent_id)
-                        cache_hit = children is not None
+                for entry in entry_batch:
+                    path = entry.path
+                    wait_start = perf_counter()
+                    children = extracted_children.pop(path).result()
+                    extraction_wait_time += perf_counter() - wait_start
 
-                        if children is None:
-                            children = extracted_children.pop(path).result()
+                    if children is None:
+                        continue
 
-                        if parent_batch and (len(parent_batch) >= 1024 or batch_edge_count + len(children) > 120000):
-                            self.store.store_children(parent_batch, seed_id, depth + 1,
-                                                      article_ids, batch_new_children, self.reader.drain_errors())
-                            parent_batch.clear()
-                            batch_new_children.clear()
-                            batch_edge_count = 0
+                    if parent_batch and (
+                        len(parent_batch) >=4096
+                        or batch_edge_count + len(children) > 480000
+                    ):
+                        write_start = perf_counter()
+                        self.store.store_children(
+                            parent_batch, article_ids, self.reader.drain_errors()
+                        )
+                        db_write_time += perf_counter() - write_start
+                        parent_batch.clear()
+                        batch_edge_count = 0
 
-                        parent_batch.append((parent_id, children, cache_hit))
-                        batch_edge_count += len(children)
-                        new_children = children - visited
-                        frontier_sizes[depth + 1] += len(new_children)
-                        batch_new_children.update(new_children)
+                    parent_batch.append((path, children))
+                    batch_edge_count += len(children)
+                    articles_extracted += 1
+                    edges_extracted += len(children)
 
-                        if depth + 1 < max_depth:
-                            next_frontier.extend(new_children)
+                entry_batch = next_batch
+                if entry_batch is not None:
+                    extracted_children = next_extracted
 
-                        visited.update(new_children)
-                    path_batch = next_batch
-                    if path_batch is not None:
-                        stored_children, extracted_children, count = next_prepared
-
-                if parent_batch:
-                    self.store.store_children(parent_batch, seed_id, depth + 1,
-                                              article_ids, batch_new_children, self.reader.drain_errors())
-                frontier = next_frontier
-                depth += 1
+        errors = self.reader.drain_errors()
+        if parent_batch or errors:
+            write_start = perf_counter()
+            self.store.store_children(
+                parent_batch, article_ids, errors
+            )
+            db_write_time += perf_counter() - write_start
 
         return {
-            'frontier_sizes': frontier_sizes,
-            'article_extraction_attempts': articles_extracted
+            'articles_extracted': articles_extracted,
+            'edges_extracted': edges_extracted,
+            'elapsed_seconds': perf_counter() - scan_start,
+            'db_write_time': db_write_time,
+            'extraction_wait_time': extraction_wait_time,
         }
-
 
 def main():
     app_plugs = projects / 'ontology' / 'app_plugs'
-    reader = ZimReader(zim_path, app_plugs)
+    db_plugs = projects / 'ontology' / 'db_plugs'
+    reader = ZimReader(zim_path, app_plugs, db_plugs)
     store = GraphStore(engine)
 
-    seed = sys.argv[1] if len(sys.argv) > 1 else input('Seed article: ').strip()
-    max_depth = int(sys.argv[2] if len(sys.argv) > 2 else input('Maximum depth: ').strip())
-
-    try:
-        seed_entry = reader.resolve_path(seed)
-    except KeyError:
-        seed = input('That was not a valid seed. Try something useful (e.g. Mathematics): ').strip()
-        seed_entry = reader.resolve_path(seed)
-
-    seed_id = store.initialize_seed(seed_entry, max_depth)
-    crawler = Crawler(reader, store)
-    metrics = crawler.crawl(seed_entry, seed_id, max_depth)
+    scanner = ArchiveScanner(reader, store)
+    metrics = scanner.scan()
     print('Metrics:', json.dumps(metrics))
-
 
 
 if __name__ == '__main__':

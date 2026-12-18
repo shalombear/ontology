@@ -26,8 +26,7 @@ metadata = sa.MetaData()
 articles = sa.Table(
     'articles', metadata,
     sa.Column('id', sa.Integer, primary_key=True),
-    sa.Column('path', sa.String, unique=True, nullable=False),
-    sa.Column('scanned', sa.Boolean, nullable=False, server_default='0')
+    sa.Column('path', sa.String, unique=True, nullable=False)
 )
 
 edges = sa.Table(
@@ -35,23 +34,6 @@ edges = sa.Table(
     sa.Column('parent_id', sa.Integer, sa.ForeignKey('articles.id'), nullable=False),
     sa.Column('child_id', sa.Integer, sa.ForeignKey('articles.id'), nullable=False),
     sa.PrimaryKeyConstraint('parent_id', 'child_id'),
-    sqlite_with_rowid = False
-)
-
-seeds = sa.Table(
-    'seeds', metadata,
-    sa.Column('id', sa.Integer, primary_key=True),
-    sa.Column('article_id', sa.Integer, sa.ForeignKey('articles.id'), nullable=False, unique=True),
-    sa.Column('max_depth', sa.Integer, nullable=False)
-)
-
-seed_nodes = sa.Table(
-    'seed_nodes', metadata,
-    sa.Column('seed_id', sa.Integer, sa.ForeignKey('seeds.id'), nullable=False),
-    sa.Column('article_id', sa.Integer, sa.ForeignKey('articles.id'), nullable=False),
-    sa.Column('depth', sa.Integer, nullable=False),
-    sa.Column('expanded', sa.Boolean, nullable=False, server_default='0'),
-    sa.PrimaryKeyConstraint('seed_id', 'article_id'),
     sqlite_with_rowid = False
 )
 
@@ -94,7 +76,6 @@ def load_plug(plug_path):
                 insert(edges).on_conflict_do_nothing(index_elements=['parent_id', 'child_id']),
                 edge_rows,
             )
-            conn.execute(sa.update(articles).where(articles.c.id == parent_id).values(scanned=True))
 
 
 def load_plugs():

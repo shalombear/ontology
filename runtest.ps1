@@ -3,6 +3,16 @@ $ErrorActionPreference = "Stop"
 Push-Location $PSScriptRoot
 
 try {
+
+    $status = git status --porcelain
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "Unable to determine Git working tree status."
+    }
+
+    if ($status) {
+        throw "Git working tree is not clean. Commit changes before benchmarking."
+}
     $hash = git rev-parse HEAD
 
     if ($LASTEXITCODE -ne 0) {

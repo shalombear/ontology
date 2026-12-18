@@ -15,6 +15,7 @@ DB_DIR = ROOT.parent / 'data' / 'db'
 
 
 def reset_database():
+    DB_DIR.mkdir(parents=True, exist_ok=True)
     for path in DB_DIR.iterdir():
         if path.is_dir() and not path.is_symlink():
             shutil.rmtree(path)
@@ -27,11 +28,11 @@ def reset_database():
         check=True
     )
 
-def run_crawl(seed, depth):
+def run_crawl():
     start = perf_counter()
 
     process = subprocess.Popen(
-        [sys.executable, str(ROOT / 'runscript.py'), seed, str(depth)],
+        [sys.executable, str(ROOT / 'runscript.py')],
         cwd=ROOT,
         stdout=subprocess.PIPE,
         text=True
@@ -55,7 +56,7 @@ def run_crawl(seed, depth):
             raise RuntimeError('Metrics missing from crawler output')
 
         return {
-            'elapsed_seconds': elapsed,
+            'wall_seconds': elapsed,
             **get_process_metrics(handle),
             **internal_metrics
         }
@@ -78,11 +79,11 @@ def get_graph_metrics():
             ).fetchone()[0],
         }
 
-def run_workload(seed, depth):
+def run_workload():
     reset_database()
 
     baseline = get_graph_metrics()
-    metrics = run_crawl(seed, depth)
+    metrics = run_crawl()
     metrics['database_bytes'] = get_database_size()
 
     final = get_graph_metrics()

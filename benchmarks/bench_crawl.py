@@ -1,75 +1,66 @@
 from benchmarks.runner import run_workload
-from benchmarks.workloads import SEEDS, DEPTHS
 
 def setup_cache():
-    return {
-        (seed, depth): run_workload(seed, depth)
-        for seed in SEEDS
-        for depth in DEPTHS
-    }
+    return run_workload()
 
 setup_cache.timeout = 28800
 
-def track_elapsed_seconds(cache, seed, depth):
-    return cache[(seed, depth)]['elapsed_seconds']
+def track_elapsed_seconds(cache):
+    return cache['elapsed_seconds']
 
-track_elapsed_seconds.params = [SEEDS, DEPTHS]
-track_elapsed_seconds.param_names = ('seed', 'depth')
 track_elapsed_seconds.unit = 'seconds'
 
-def track_user_cpu_seconds(cache, seed, depth):
-    return cache[(seed, depth)]['user_cpu_seconds']
+def track_wall_seconds(cache):
+    return cache['wall_seconds']
 
-track_user_cpu_seconds.params = [SEEDS, DEPTHS]
-track_user_cpu_seconds.param_names = ('seed', 'depth')
+track_wall_seconds.unit = 'seconds'
+
+def track_user_cpu_seconds(cache):
+    return cache['user_cpu_seconds']
+
 track_user_cpu_seconds.unit = 'seconds'
 
-def track_system_cpu_seconds(cache, seed, depth):
-    return cache[(seed, depth)]['system_cpu_seconds']
+def track_system_cpu_seconds(cache):
+    return cache['system_cpu_seconds']
 
-track_system_cpu_seconds.params = [SEEDS, DEPTHS]
-track_system_cpu_seconds.param_names = ('seed', 'depth')
 track_system_cpu_seconds.unit = 'seconds'
 
-def track_peak_memory_mib(cache, seed, depth):
-    return cache[(seed, depth)]['peak_memory_mib']
+def track_peak_memory_mib(cache):
+    return cache['peak_memory_mib']
 
-track_peak_memory_mib.params = [SEEDS, DEPTHS]
-track_peak_memory_mib.param_names = ('seed', 'depth')
 track_peak_memory_mib.unit = 'MiB'
 
-def track_database_bytes(cache, seed, depth):
-    return cache[(seed, depth)]['database_bytes']
+def track_database_bytes(cache):
+    return cache['database_bytes']
 
-track_database_bytes.params = [SEEDS, DEPTHS]
-track_database_bytes.param_names = ('seed', 'depth')
 track_database_bytes.unit = 'bytes'
 
-def track_articles_added(cache, seed, depth):
-    return cache[(seed, depth)]['articles_added']
+def track_articles_added(cache):
+    return cache['articles_added']
 
-track_articles_added.params = [SEEDS, DEPTHS]
-track_articles_added.param_names = ('seed', 'depth')
 track_articles_added.unit = 'articles'
 
-def track_edges_added(cache, seed, depth):
-    return cache[(seed, depth)]['edges_added']
+def track_edges_added(cache):
+    return cache['edges_added']
 
-track_edges_added.params = [SEEDS, DEPTHS]
-track_edges_added.param_names = ('seed', 'depth')
 track_edges_added.unit = 'edges'
 
-def track_article_extraction_attempts(cache, seed, depth):
-    return cache[(seed, depth)]['article_extraction_attempts']
+def track_articles_extracted(cache):
+    return cache['articles_extracted']
 
-track_article_extraction_attempts.params = [SEEDS, DEPTHS]
-track_article_extraction_attempts.param_names = ('seed', 'depth')
-track_article_extraction_attempts.unit = 'articles'
+track_articles_extracted.unit = 'articles'
 
-def track_frontier_size(cache, seed, depth, level):
-    return cache[(seed, depth)]['frontier_sizes'].get(str(level), 0)
+def track_edges_extracted(cache):
+    return cache['edges_extracted']
 
-track_frontier_size.params = [SEEDS, DEPTHS, tuple(range(1, max(DEPTHS) + 1))]
-track_frontier_size.param_names = ('seed', 'depth', 'level')
-track_frontier_size.unit = 'articles'
+track_edges_extracted.unit = 'edges'
 
+def track_db_write_time(cache):
+    return cache['db_write_time']
+
+track_db_write_time.unit = 'seconds'
+
+def track_extraction_wait_time(cache):
+    return cache['extraction_wait_time']
+
+track_extraction_wait_time.unit = 'seconds'
