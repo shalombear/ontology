@@ -26,7 +26,8 @@ metadata = sa.MetaData()
 articles = sa.Table(
     'articles', metadata,
     sa.Column('id', sa.Integer, primary_key=True),
-    sa.Column('path', sa.String, unique=True, nullable=False)
+    sa.Column('path', sa.String, unique=True, nullable=False),
+    sa.Column('zim_entry_id', sa.Integer, unique=True, nullable=True)
 )
 
 edges = sa.Table(

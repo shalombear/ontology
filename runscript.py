@@ -284,11 +284,20 @@ class GraphStore:
         self.engine = db_engine
 
     def store_children(self, parent_batch, article_ids, errors):
-        child_paths = {path for _, children, in parent_batch for path in children}
-        parent_paths = {path for path, _ in parent_batch}
+        child_paths = {path for _, _, children, in parent_batch for path in children}
+        parent_paths = {path for path, _, _ in parent_batch}
+        parent_zim_ids = {path: zim_id for path, zim_id, _ in parent_batch}
         missing_paths = (parent_paths | child_paths) - article_ids.keys()
         with self.engine.begin() as conn:
-            for batch in batches(sorted(missing_paths), 15000):
+            for batch in batches(sorted(parent_zim_ids.items()), 15000):
+                conn.exec_driver_sql(
+                    'INSERT INTO articles (path, zim_entry_id) VALUES (?, ?) '
+                    'ON CONFLICT (path) DO UPDATE '
+                    'SET zim_entry_id = excluded.zim_entry_id ',
+                    batch
+                )
+
+            for batch in batches(sorted(missing_paths - parent_paths), 15000):
                 conn.exec_driver_sql(
                     'INSERT INTO articles (path) VALUES (?) '
                     'ON CONFLICT (path) DO NOTHING',
@@ -308,7 +317,7 @@ class GraphStore:
 
             edge_rows = (
                 (batch_article_ids[parent_path], child_id)
-                for parent_path, children in sorted(
+                for parent_path, _, children in sorted(
                 parent_batch, key=lambda row: batch_article_ids[row[0]]
             )
                 for child_id in sorted(batch_article_ids[path] for path in children)
@@ -402,7 +411,7 @@ class ArchiveScanner:
                         parent_batch.clear()
                         batch_edge_count = 0
 
-                    parent_batch.append((path, children))
+                    parent_batch.append((path, entry._index, children))
                     batch_edge_count += len(children)
                     articles_extracted += 1
                     edges_extracted += len(children)
