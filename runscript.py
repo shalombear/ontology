@@ -1,15 +1,15 @@
 import re
 import json
-from time import perf_counter
 from pathlib import Path
 from urllib.parse import unquote
 from itertools import islice
 from concurrent.futures import ThreadPoolExecutor
-from threading import Lock, local
+from threading import Lock
+from time import perf_counter
 
-from lxml import etree, html as lhtml
 import sqlalchemy as sa
 from libzim.reader import Archive
+from selectolax.lexbor import LexborHTMLParser
 
 from database import engine, articles
 
@@ -63,7 +63,6 @@ class ZimReader:
         self.path_cache = {}
         self.errors = []
         self.error_lock = Lock()
-        self.thread_local = local()
         self.plugged_paths = set()
 
         for plug_path in app_plugs.glob('*_plug.json'):
@@ -74,29 +73,6 @@ class ZimReader:
         for plug_path in db_plugs.glob('*_plug.json'):
             plug = json.loads(plug_path.read_text(encoding='utf-8'))
             self.plugged_paths.add(plug['parent_path'])
-
-    def get_parser(self):
-        if not hasattr(self.thread_local, 'parser'):
-            self.thread_local.parser = lhtml.HTMLParser(
-                encoding='UTF-8',
-                remove_comments=True
-            )
-        return self.thread_local.parser
-
-    def get_article_container_xpath(self):
-        if not hasattr(self.thread_local, 'article_container_xpath'):
-            self.thread_local.article_container_xpath = etree.XPath(
-                'id("mw-content-text")/descendant::*[contains(concat(" ", normalize-space(@class), " "), " mw-parser-output ")][1]'
-            )
-        return self.thread_local.article_container_xpath
-
-    def get_meta_refresh_xpath(self):
-        if not hasattr(self.thread_local, 'meta_refresh_xpath'):
-            self.thread_local.meta_refresh_xpath = etree.XPath(
-                '//meta[translate(@http-equiv, "ABCDEFGHIJKLMNOPQRSTUVWXYZ", '
-                '"abcdefghijklmnopqrstuvwxyz") = "refresh"]'
-            )
-        return self.thread_local.meta_refresh_xpath
 
     def drain_errors(self):
         with self.error_lock:
@@ -153,11 +129,11 @@ class ZimReader:
         content = item.content
         has_mrm = re.search(rb'http-equiv\s*=', content[:512], re.IGNORECASE) is not None
         if has_mrm:
-            document = lhtml.document_fromstring(bytes(content), parser=self.get_parser())
-            refresh = self.get_meta_refresh_xpath()(document)
+            document = LexborHTMLParser(bytes(content))
+            refresh = document.css_first('meta[http-equiv="refresh" i]')
 
-            if refresh:
-                refresh_content = refresh[0].get('content', '')
+            if refresh is not None:
+                refresh_content = refresh.attributes.get('content') or ''
                 match = re.fullmatch(r"""[^;]*;\s*url\s*=\s*(?:(['"])(.*?)\1|(.*?))\s*""", refresh_content,
                                      re.IGNORECASE)
                 if match is None:
@@ -210,13 +186,15 @@ class ZimReader:
             return None
 
         html = bytes(entry.get_item().content)
-        document = lhtml.document_fromstring(html, parser=self.get_parser())
-        matches = self.get_article_container_xpath()(document)
-        article = matches[0] if matches else None
+        document = LexborHTMLParser(html)
+        article = document.css_first('#mw-content-text .mw-parser-output')
 
         if article is None:
 
-            if any(link.get('href', '').endswith('download_error_placeholder.css') for link in document.iter('link')):
+            if any(
+                    (link.attributes.get('href') or '').endswith('download_error_placeholder.css')
+                    for link in document.css('link')
+            ):
                 with self.error_lock:
                     self.errors.append({
                         'source_path': path,
@@ -229,33 +207,35 @@ class ZimReader:
             print(f'\nExtraction Failed: {path}')
             print(f'MIME type: {entry.get_item().mimetype}')
             print(f'HTML length: {len(html)}')
-            print('Page title:', document.findtext('head/title'))
-            print('Head:', *(lhtml.tostring(node, encoding='unicode') for node in document.findall('head')))
-            print('Body:', *(lhtml.tostring(node, encoding='unicode') for node in document.findall('body')))
+            title = document.css_first('head title')
+            print('Page title:', title.text() if title is not None else None)
+            print('Head:', document.head.html if document.head is not None else None)
+            print('Body:', document.body.html if document.body is not None else None)
             raise RuntimeError(f'Article container missing: {path}')
 
         paths = {}
         source_segments = path.split('/')[:-1]
-        stack = list(article.iterchildren())
+        stack = list(article.iter())
 
         while stack:
             element = stack.pop()
-            if not isinstance(element.tag, str):
+            if not element.is_element_node:
                 continue
 
-            classes = element.get('class', '').split()
+            attrs = element.attributes
+            classes = (attrs.get('class') or '').split()
             if element.tag in excluded_tags or not excluded_classes.isdisjoint(classes):
                 continue
 
-            if element.tag == 'a' and 'href' in element.attrib:
-                href = element.attrib['href']
+            if element.tag == 'a' and 'href' in attrs:
+                href = attrs['href'] or ''
 
                 if 'external' not in classes:
                     normalized_path = normalize_link(href, path, source_segments)
                     if normalized_path is not None and not normalized_path.startswith(('_assets_', 'Portal:')):
                         paths.setdefault(normalized_path, href)
 
-            stack.extend(element.iterchildren())
+            stack.extend(element.iter())
 
         resolved_paths = set()
 
@@ -355,17 +335,15 @@ class ArchiveScanner:
     def __init__(self, reader, store):
         self.reader = reader
         self.store = store
-        self.max_workers = 8
+        self.max_workers = 4
 
     def scan(self):
+        scan_start = perf_counter()
         article_ids = {}
         articles_extracted = 0
         edges_extracted = 0
-        scan_start = perf_counter()
         parent_batch = []
         batch_edge_count = 0
-        db_write_time = 0.0
-        extraction_wait_time = 0.0
 
         with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
             entries = self.reader.zim.iter_efficient()
@@ -392,9 +370,7 @@ class ArchiveScanner:
 
                 for entry in entry_batch:
                     path = entry.path
-                    wait_start = perf_counter()
                     children = extracted_children.pop(path).result()
-                    extraction_wait_time += perf_counter() - wait_start
 
                     if children is None:
                         continue
@@ -403,11 +379,9 @@ class ArchiveScanner:
                         len(parent_batch) >=4096
                         or batch_edge_count + len(children) > 480000
                     ):
-                        write_start = perf_counter()
                         self.store.store_children(
                             parent_batch, article_ids, self.reader.drain_errors()
                         )
-                        db_write_time += perf_counter() - write_start
                         parent_batch.clear()
                         batch_edge_count = 0
 
@@ -422,18 +396,14 @@ class ArchiveScanner:
 
         errors = self.reader.drain_errors()
         if parent_batch or errors:
-            write_start = perf_counter()
             self.store.store_children(
                 parent_batch, article_ids, errors
             )
-            db_write_time += perf_counter() - write_start
 
         return {
             'articles_extracted': articles_extracted,
             'edges_extracted': edges_extracted,
             'elapsed_seconds': perf_counter() - scan_start,
-            'db_write_time': db_write_time,
-            'extraction_wait_time': extraction_wait_time,
         }
 
 def main():
@@ -446,6 +416,7 @@ def main():
     metrics = scanner.scan()
     print('Metrics:', json.dumps(metrics))
 
+    return
 
 if __name__ == '__main__':
     main()
