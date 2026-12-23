@@ -22,8 +22,6 @@ The benchmarking subsystem measures:
 - Database size.
 - Net article and edge counts.
 - Extracted article and edge counts.
-- Database write time.
-- Extraction wait time.
 
 Each benchmark begins with a freshly initialized database and scans the entire ZIM archive.
 
@@ -37,7 +35,7 @@ The project consists of two core Python modules and a separate benchmarking subs
 
 Implements the archive-scanning workflow through three classes:
 
-- `ZimReader`: Manages ZIM archive access, application plugs, path resolution, redirect detection, and HTML link extraction.
+- `ZimReader`: Manages ZIM archive access, application plugs, path resolution, redirect detection, and HTML link extraction using Selectolax with the Lexbor backend.
 - `GraphStore`: Manages graph persistence, article ID caching, transaction batching, and error recording.
 - `ArchiveScanner`: Coordinates archive iteration, concurrent article extraction, and batched database writes.
 
@@ -60,7 +58,7 @@ The database contains three tables:
 
 | Table | Purpose |
 |---|---|
-| `articles` | Stores unique article paths and their database identifiers. |
+| `articles` | Stores unique article paths, database identifiers, and associated ZIM entry identifiers. |
 | `edges` | Stores directed parent-child article relationships. |
 | `crawl_errors` | Records unresolved article paths and unavailable ZIM articles, with deduplication and occurrence counting. |
 
@@ -95,7 +93,9 @@ projects/
     │   ├── process_metrics.py
     │   ├── runner.py
     │   ├── results/
-    │   │   └── extract_results.ps1
+    │   │   ├── extract_results.ps1
+    │   │   ├── v12_benchmark_results.md
+    │   │   └── v13_benchmark_results.md
     │   └── archive/
     ├── database.py
     ├── runscript.py
@@ -112,7 +112,7 @@ Historical benchmark measurements and optimization reports are preserved in `ben
 - Python 3.14
 - SQLAlchemy 2.1.9
 - libzim 4.1.0
-- lxml 6.2.1
+- Selectolax 1.0.2
 
 ### Benchmarking
 
@@ -130,15 +130,11 @@ The ASV benchmarking subsystem has been adapted to the archive-scanning architec
 
 - Functional correctness has not been comprehensively validated.
 - Automated recovery from ZIM content errors remains limited.
-- Benchmark measurements have not been repeated to assess variability.
-- Full-archive resource requirements and performance remain to be established.
+- Effective parallelism remains limited.
+- Canonical benchmark measurements have not been sufficiently repeated to characterize runtime variability.
 
 ## Development Roadmap
 
-1. Identify and optimize remaining performance bottlenecks.
+1. Improve pipeline utilization through independent extraction and database persistence.
 2. Improve error classification and recovery.
-3. Incorporate archive-versioned ZIM entry identifiers.
-4. Validate full-archive extraction and persistence.
-5. Establish reproducible functional tests.
-6. Establish baseline performance and assess benchmark variability.
-7. Transition graph storage to Neo4j.
+3. Transition graph storage to Neo4j.
