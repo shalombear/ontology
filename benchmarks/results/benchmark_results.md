@@ -18,3 +18,11 @@
 | articles_added | articles_extracted | database_bytes | db_write_time | edges_added | edges_extracted | elapsed_seconds | extraction_wait_time | peak_memory_mib | system_cpu_seconds | user_cpu_seconds | wall_seconds |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | 7195458 | 7196783 | 3485319168 | 2780.42089340018 | 225543322 | 225543322 | 8779.053184200005 | 5836.329136491549 | 6305.74609375 | 1942.046875 | 12194.859375 | 8961.978298000009 |
+
+## v13 (20c14c6)
+
+<!-- commit: 20c14c6ca48a5ad901f4b6d250ebc76154046d7a -->
+
+| articles_added | articles_extracted | database_bytes | edges_added | edges_extracted | elapsed_seconds | peak_memory_mib | system_cpu_seconds | user_cpu_seconds | wall_seconds |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 7195458 | 7196783 | 3660480512 | 225543358 | 225543358 | 8769.649351600005 | 5818.58203125 | 2040.125 | 7787.734375 | 8920.71312510001 |

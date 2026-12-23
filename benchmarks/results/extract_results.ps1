@@ -57,6 +57,10 @@ foreach ($record in $records) {
         continue
     }
 
+    if ($metrics | Where-Object { $null -eq $_.Value[0] }) {
+    continue
+    }
+
     $headers = @()
 
     foreach ($metric in $metrics) {

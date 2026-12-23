@@ -54,13 +54,3 @@ def track_edges_extracted(cache):
     return cache['edges_extracted']
 
 track_edges_extracted.unit = 'edges'
-
-def track_db_write_time(cache):
-    return cache['db_write_time']
-
-track_db_write_time.unit = 'seconds'
-
-def track_extraction_wait_time(cache):
-    return cache['extraction_wait_time']
-
-track_extraction_wait_time.unit = 'seconds'
