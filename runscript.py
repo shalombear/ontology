@@ -6,7 +6,6 @@ from itertools import islice
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock, Thread
 from queue import Queue, Full
-from time import perf_counter
 
 import sqlalchemy as sa
 from libzim.reader import Archive
@@ -366,11 +365,8 @@ class ArchiveScanner:
 
 
     def scan(self):
-        scan_start = perf_counter()
         write_queue = Queue(maxsize=2)
         writer_errors = []
-        articles_extracted = 0
-        edges_extracted = 0
         parent_batch = []
         batch_edge_count = 0
 
@@ -425,8 +421,6 @@ class ArchiveScanner:
 
                         parent_batch.append((path, entry._index, children))
                         batch_edge_count += len(children)
-                        articles_extracted += 1
-                        edges_extracted += len(children)
 
                     entry_batch = next_batch
                     if entry_batch is not None:
@@ -448,11 +442,6 @@ class ArchiveScanner:
         if writer_errors:
             raise writer_errors[0]
 
-        return {
-            'articles_extracted': articles_extracted,
-            'edges_extracted': edges_extracted,
-            'elapsed_seconds': perf_counter() - scan_start,
-        }
 
 def main():
     app_plugs = projects / 'ontology' / 'app_plugs'
@@ -461,8 +450,7 @@ def main():
     store = GraphStore(engine)
 
     scanner = ArchiveScanner(reader, store)
-    metrics = scanner.scan()
-    print('Metrics:', json.dumps(metrics))
+    scanner.scan()
 
     return
 

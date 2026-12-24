@@ -14,14 +14,7 @@ Article extraction is performed concurrently, with database writes grouped into 
 
 The project uses Airspeed Velocity (ASV) for reproducible performance benchmarking across Git revisions.
 
-The benchmarking subsystem measures:
-
-- Archive scanning and total crawler execution time.
-- User and system CPU time.
-- Peak process working-set memory.
-- Database size.
-- Net article and edge counts.
-- Extracted article and edge counts.
+The benchmarking subsystem measures total crawler wall time.
 
 Each benchmark begins with a freshly initialized database and scans the entire ZIM archive.
 
@@ -37,7 +30,7 @@ Implements the archive-scanning workflow through three classes:
 
 - `ZimReader`: Manages ZIM archive access, application plugs, path resolution, redirect detection, and HTML link extraction using Selectolax with the Lexbor backend.
 - `GraphStore`: Manages graph persistence, article ID caching, transaction batching, and error recording.
-- `ArchiveScanner`: Coordinates archive iteration, concurrent article extraction, and batched database writes.
+- `ArchiveScanner`: Coordinates archive iteration, concurrent article extraction, batch assembly, and database persistence through a dedicated writer thread.
 
 The scanning workflow proceeds as follows:
 
@@ -46,9 +39,8 @@ The scanning workflow proceeds as follows:
 3. Iterate through eligible archive entries in efficient archive order.
 4. Concurrently extract internal article links.
 5. Normalize link destinations and resolve redirects.
-6. Persist articles and directed relationships in batches.
+6. Submit completed batches to a bounded queue for database persistence by a dedicated writer thread.
 7. Record unresolved paths and unavailable articles in the database.
-8. Report extraction and performance metrics.
 
 ### `database.py`
 
@@ -68,8 +60,7 @@ The module also loads predefined article relationships during database initializ
 
 - `asv.conf.json`: Configures Airspeed Velocity (ASV).
 - `benchmarks/bench_crawl.py`: Defines the ASV benchmark metrics.
-- `benchmarks/runner.py`: Manages database initialization, archive scanning, and performance measurement.
-- `benchmarks/process_metrics.py`: Retrieves CPU time and peak memory usage through native Windows APIs.
+- `benchmarks/runner.py`: Initializes the database, executes the crawler, and measures total wall time.
 - `benchmarks/results/extract_results.ps1`: Converts ASV benchmark results into Markdown tables.
 - `runtest.ps1`: Coordinates benchmark execution and results extraction.
 
@@ -90,7 +81,6 @@ projects/
     ├── benchmarks/
     │   ├── __init__.py
     │   ├── bench_crawl.py
-    │   ├── process_metrics.py
     │   ├── runner.py
     │   ├── results/
     │   │   ├── extract_results.ps1
@@ -118,23 +108,16 @@ Historical benchmark measurements and optimization reports are preserved in `ben
 
 - Airspeed Velocity (ASV) 0.6.6
 
-The benchmarking subsystem currently requires Windows for native process performance measurement.
-
 ## Current Status
 
-Archive-wide article extraction, concurrent processing, batched graph persistence, and error recording have been implemented.
+Archive-wide article extraction, concurrent processing, batched graph persistence through a dedicated writer thread, and error recording have been implemented.
 
-The ASV benchmarking subsystem has been adapted to the archive-scanning architecture.
 
 ## Current Limitations
 
-- Functional correctness has not been comprehensively validated.
-- Automated recovery from ZIM content errors remains limited.
-- Effective parallelism remains limited.
-- Canonical benchmark measurements have not been sufficiently repeated to characterize runtime variability.
+Errors recorded in the database remain to be addressed.
 
 ## Development Roadmap
 
-1. Improve pipeline utilization through independent extraction and database persistence.
-2. Improve error classification and recovery.
-3. Transition graph storage to Neo4j.
+1. Address recorded extraction errors through corrective plugs.
+2. Transition graph storage from SQLite to Neo4j.
