@@ -4,7 +4,8 @@ from pathlib import Path
 from urllib.parse import unquote
 from itertools import islice
 from concurrent.futures import ThreadPoolExecutor
-from threading import Lock
+from threading import Lock, Thread
+from queue import Queue, Full
 from time import perf_counter
 
 import sqlalchemy as sa
@@ -335,70 +336,117 @@ class ArchiveScanner:
     def __init__(self, reader, store):
         self.reader = reader
         self.store = store
-        self.max_workers = 4
+        self.max_workers = 8
+
+    def _writer(self, write_queue, writer_errors):
+        article_ids = {}
+
+        try:
+            while True:
+                batch = write_queue.get()
+                if batch is None:
+                    return
+
+                parents, errors = batch
+                self.store.store_children(parents, article_ids, errors)
+
+        except BaseException as e:
+            writer_errors.append(e)
+
+    def _enqueue_write(self, write_queue, writer_errors, batch):
+        while True:
+            if writer_errors:
+                raise writer_errors[0]
+
+            try:
+                write_queue.put(batch, timeout=1.0)
+                return
+            except Full:
+                continue
+
 
     def scan(self):
         scan_start = perf_counter()
-        article_ids = {}
+        write_queue = Queue(maxsize=2)
+        writer_errors = []
         articles_extracted = 0
         edges_extracted = 0
         parent_batch = []
         batch_edge_count = 0
 
-        with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
-            entries = self.reader.zim.iter_efficient()
-            entries = (
-                entry for entry in entries
-                if not entry.is_redirect
-                and not entry.path.startswith(('_assets_', 'Portal:'))
-            and entry.path not in self.reader.plugged_paths
-                and entry.get_item().mimetype == 'text/html'
-            )
-            entry_batches = iter(batches(entries, 256))
-            submit_extraction = lambda entries: {
-                entry.path: executor.submit(self.reader.get_children, entry)
-                for entry in entries
-            }
-            entry_batch = next(entry_batches, None)
-            if entry_batch is not None:
-                extracted_children = submit_extraction(entry_batch)
+        writer_thread = Thread(
+            target=self._writer,
+            args=(write_queue, writer_errors)
+        )
+        writer_thread.start()
 
-            while entry_batch is not None:
-                next_batch = next(entry_batches, None)
-                if next_batch is not None:
-                    next_extracted = submit_extraction(next_batch)
-
-                for entry in entry_batch:
-                    path = entry.path
-                    children = extracted_children.pop(path).result()
-
-                    if children is None:
-                        continue
-
-                    if parent_batch and (
-                        len(parent_batch) >=4096
-                        or batch_edge_count + len(children) > 480000
-                    ):
-                        self.store.store_children(
-                            parent_batch, article_ids, self.reader.drain_errors()
-                        )
-                        parent_batch.clear()
-                        batch_edge_count = 0
-
-                    parent_batch.append((path, entry._index, children))
-                    batch_edge_count += len(children)
-                    articles_extracted += 1
-                    edges_extracted += len(children)
-
-                entry_batch = next_batch
+        try:
+            with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
+                entries = self.reader.zim.iter_efficient()
+                entries = (
+                    entry for entry in entries
+                    if not entry.is_redirect
+                    and not entry.path.startswith(('_assets_', 'Portal:'))
+                    and entry.path not in self.reader.plugged_paths
+                    and entry.get_item().mimetype == 'text/html'
+                )
+                entry_batches = iter(batches(entries, 256))
+                submit_extraction = lambda entries: {
+                    entry.path: executor.submit(self.reader.get_children, entry)
+                    for entry in entries
+                }
+                entry_batch = next(entry_batches, None)
                 if entry_batch is not None:
-                    extracted_children = next_extracted
+                    extracted_children = submit_extraction(entry_batch)
 
-        errors = self.reader.drain_errors()
-        if parent_batch or errors:
-            self.store.store_children(
-                parent_batch, article_ids, errors
-            )
+                while entry_batch is not None:
+                    next_batch = next(entry_batches, None)
+                    if next_batch is not None:
+                        next_extracted = submit_extraction(next_batch)
+
+                    for entry in entry_batch:
+                        path = entry.path
+                        children = extracted_children.pop(path).result()
+
+                        if children is None:
+                            continue
+
+                        if parent_batch and (
+                            len(parent_batch) >= 8192
+                            or batch_edge_count + len(children) > 960000
+                        ):
+                            self._enqueue_write(
+                                write_queue,
+                                writer_errors,
+                                (parent_batch, self.reader.drain_errors())
+                            )
+                            parent_batch = []
+                            batch_edge_count = 0
+
+                        parent_batch.append((path, entry._index, children))
+                        batch_edge_count += len(children)
+                        articles_extracted += 1
+                        edges_extracted += len(children)
+
+                    entry_batch = next_batch
+                    if entry_batch is not None:
+                        extracted_children = next_extracted
+
+            errors = self.reader.drain_errors()
+            if parent_batch or errors:
+                self._enqueue_write(
+                    write_queue,
+                    writer_errors,
+                    (parent_batch, errors)
+                )
+        finally:
+            try:
+                self._enqueue_write(write_queue, writer_errors, None)
+            finally:
+                writer_thread.join()
+
+        if writer_errors:
+            raise writer_errors[0]
 
         return {
             'articles_extracted': articles_extracted,
