@@ -19,7 +19,7 @@ try {
         throw "Unable to identify Git revision."
     }
 
-    asv run --machine ROG --set-commit-hash $hash
+    asv --verbose run --show-stderr --machine ROG --set-commit-hash $hash
 
     if ($LASTEXITCODE -ne 0) {
         throw "Benchmark execution failed."
