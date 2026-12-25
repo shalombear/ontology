@@ -114,5 +114,5 @@ Errors recorded in the database remain to be addressed.
 
 ## Development Roadmap
 
-1. Address recorded extraction errors through corrective plugs.
-2. Transition graph storage from SQLite to Neo4j.
+1. Transition graph storage from SQLite to Neo4j.
+2. Resolve extraction errors through graph-level corrections and supplementation.
