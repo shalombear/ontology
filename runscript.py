@@ -1,5 +1,4 @@
 import re
-import json
 from pathlib import Path
 from urllib.parse import unquote
 from itertools import islice
@@ -58,12 +57,11 @@ def normalize_link(href, source_path, source_segments=None):
 
 
 class ZimReader:
-    def __init__(self, archive_path, app_plugs, db_plugs):
+    def __init__(self, archive_path):
         self.zim = Archive(archive_path)
         self.path_cache = {}
         self.errors = []
         self.error_lock = Lock()
-        self.plugged_paths = set()
 
         for plug_path in app_plugs.glob('*_plug.json'):
             plug = json.loads(plug_path.read_text(encoding='utf-8'))
@@ -321,8 +319,7 @@ class GraphStore:
             conn.exec_driver_sql(
                 'INSERT INTO crawl_errors (source_path, target_path, href, error_type) '
                 'VALUES (?, ?, ?, ?) '
-                'ON CONFLICT (source_path, target_path, error_type) DO UPDATE '
-                'SET occurrences = crawl_errors.occurrences + 1 ',
+                'ON CONFLICT (source_path, target_path, error_type) DO NOTHING',
                 [
                     (error['source_path'], error['target_path'],
                      error['href'], error['error_type'])
@@ -383,7 +380,6 @@ class ArchiveScanner:
                     entry for entry in entries
                     if not entry.is_redirect
                     and not entry.path.startswith(('_assets_', 'Portal:'))
-                    and entry.path not in self.reader.plugged_paths
                     and entry.get_item().mimetype == 'text/html'
                 )
                 entry_batches = iter(batches(entries, 256))
@@ -444,9 +440,7 @@ class ArchiveScanner:
 
 
 def main():
-    app_plugs = projects / 'ontology' / 'app_plugs'
-    db_plugs = projects / 'ontology' / 'db_plugs'
-    reader = ZimReader(zim_path, app_plugs, db_plugs)
+    reader = ZimReader(zim_path)
     store = GraphStore(engine)
 
     scanner = ArchiveScanner(reader, store)

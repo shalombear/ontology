@@ -28,19 +28,18 @@ The project consists of two core Python modules and a separate benchmarking subs
 
 Implements the archive-scanning workflow through three classes:
 
-- `ZimReader`: Manages ZIM archive access, application plugs, path resolution, redirect detection, and HTML link extraction using Selectolax with the Lexbor backend.
+- `ZimReader`: Manages ZIM archive access, path resolution, redirect detection, and HTML link extraction using Selectolax with the Lexbor backend.
 - `GraphStore`: Manages graph persistence, article ID caching, transaction batching, and error recording.
 - `ArchiveScanner`: Coordinates archive iteration, concurrent article extraction, batch assembly, and database persistence through a dedicated writer thread.
 
 The scanning workflow proceeds as follows:
 
 1. Open the Wikipedia ZIM archive and initialize the path-resolution cache.
-2. Load application plugs and identify articles covered by database plugs.
-3. Iterate through eligible archive entries in efficient archive order.
-4. Concurrently extract internal article links.
-5. Normalize link destinations and resolve redirects.
-6. Submit completed batches to a bounded queue for database persistence by a dedicated writer thread.
-7. Record unresolved paths and unavailable articles in the database.
+2. Iterate through eligible archive entries in efficient archive order.
+3. Concurrently extract internal article links. 
+4. Normalize link destinations and resolve redirects. 
+5. Submit completed batches to a bounded queue for database persistence by a dedicated writer thread. 
+6. Record unresolved paths and unavailable articles in the database.
 
 ### `database.py`
 
@@ -52,9 +51,7 @@ The database contains three tables:
 |---|---|
 | `articles` | Stores unique article paths, database identifiers, and associated ZIM entry identifiers. |
 | `edges` | Stores directed parent-child article relationships. |
-| `crawl_errors` | Records unresolved article paths and unavailable ZIM articles, with deduplication and occurrence counting. |
-
-The module also loads predefined article relationships during database initialization to compensate for missing or incorrect ZIM content.
+| `crawl_errors` | Records distinct unresolved article paths and unavailable ZIM articles. |
 
 ### Benchmarking subsystem
 
@@ -76,8 +73,6 @@ projects/
 └── ontology/
     ├── .gitignore
     ├── asv.conf.json
-    ├── app_plugs/
-    ├── db_plugs/
     ├── benchmarks/
     │   ├── __init__.py
     │   ├── bench_crawl.py

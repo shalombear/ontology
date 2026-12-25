@@ -1,9 +1,7 @@
-import json
 from pathlib import Path
 
 import sqlalchemy as sa
 from sqlalchemy import event
-from sqlalchemy.dialects.sqlite import insert
 
 projects = Path(__file__).resolve().parent.parent
 db_path = projects / 'data' / 'db' / 'wikipull.db'
@@ -45,45 +43,8 @@ crawl_errors = sa.Table(
     sa.Column('target_path', sa.Text, nullable=False),
     sa.Column('href', sa.Text),
     sa.Column('error_type', sa.Text, nullable=False),
-    sa.Column('occurrences', sa.Integer, nullable=False, server_default='1'),
     sa.UniqueConstraint('source_path', 'target_path', 'error_type')
 )
 
-
-def load_plug(plug_path):
-    plug = json.loads(plug_path.read_text(encoding='utf-8'))
-    parent_path = plug['parent_path']
-    child_paths = plug['links']
-
-    with engine.begin() as conn:
-        conn.execute(
-            insert(articles).on_conflict_do_nothing(index_elements=['path']),
-            [{'path': path} for path in [parent_path, *child_paths]]
-        )
-        article_ids = dict(conn.execute(
-            sa.select(articles.c.path, articles.c.id)
-            .where(articles.c.path.in_([parent_path, *child_paths]))
-        ).all())
-
-        parent_id = article_ids[parent_path]
-        edge_rows = [
-            {'parent_id': parent_id, 'child_id': article_ids[path]}
-            for path in child_paths
-            if path != parent_path
-        ]
-
-        if edge_rows:
-            conn.execute(
-                insert(edges).on_conflict_do_nothing(index_elements=['parent_id', 'child_id']),
-                edge_rows,
-            )
-
-
-def load_plugs():
-    db_plugs = projects / 'ontology' / 'db_plugs'
-    for plug_path in sorted(db_plugs.glob('*_plug.json')):
-        load_plug(plug_path)
-
 if __name__ == '__main__':
     metadata.create_all(engine)
-    load_plugs()
